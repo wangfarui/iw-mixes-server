@@ -130,7 +130,7 @@ class CodeStatsQueryService {
                     var owner = resolve(mappingIndex, row);
                     return !owner.ignored() && owner.memberId() != null && memberIds.contains(owner.memberId());
                 }).count();
-        Coverage coverage = coverage(scope, range, scan, mine, mappingIndex, memberIds, excludedMerges);
+        Coverage coverage = coverage(scope, range, scan, commits, mappingIndex, memberIds, excludedMerges);
         SelfSummary summary = summary(mine);
         return new SelfStatistics(dataReady || !mine.isEmpty() || excludedMerges > 0, refreshing, range.view(), scan, coverage, summary, daily(range, mine, scope.codingTeamId()),
                 hourly(mine), repositories(mine), branches(mine));
@@ -250,11 +250,15 @@ class CodeStatsQueryService {
         long ok = 0;
         long failed = 0;
         long pending = 0;
+        int unmatched = 0;
         for (CommitEntity commit : scopedCommits) {
             CodeIdentityResolver.Resolved resolved = resolve(mappingIndex, commit);
-            boolean owned = !resolved.ignored() && resolved.memberId() != null
-                    && memberIds.contains(resolved.memberId());
-            if (!owned) continue;
+            if (resolved.ignored()) continue;
+            if (resolved.memberId() == null) {
+                unmatched++;
+                continue;
+            }
+            if (!memberIds.contains(resolved.memberId())) continue;
             depots.add(commit.getDepotId());
             CodeStatsSupport.fromBranchJson(commit.getBranchNames()).forEach(branches::add);
             if ("PENDING".equals(commit.getDiffStatus())) pending++;
@@ -284,8 +288,7 @@ class CodeStatsQueryService {
         return new Coverage(scope.scope().name(),
                 scope.scope() == Scope.WORKBENCH_TEAM ? scope.scopeId() : null,
                 scope.members().size(), pats, depots.size(), branchCount, partial, truncated,
-                conflicts,
-                scope.scope() == Scope.SELF ? 0 : null, (int) failed,
+                conflicts, unmatched, (int) failed,
                 CodeStatsSupport.ratio(ok, ok + failed + pending), excludedMerges, memberIssues, repoIssues);
     }
 

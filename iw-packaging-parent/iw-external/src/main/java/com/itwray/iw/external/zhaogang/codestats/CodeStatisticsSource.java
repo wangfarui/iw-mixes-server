@@ -22,7 +22,7 @@ public class CodeStatisticsSource {
                     deletions + other.deletions, linesIncomplete || other.linesIncomplete);
         }
     }
-    public record Month(Map<Key, Totals> data, Set<LocalDate> ambiguousDates, Set<Long> unmappedMembers,
+    public record Month(Map<Key, Totals> data, Set<Long> unmappedMembers,
                         String reason, Long syncedAt, boolean repositoriesPartial) {}
 
     private final ZhaogangCodeCommitMapper commits;
@@ -39,10 +39,10 @@ public class CodeStatisticsSource {
     public Month read(long org, YearMonth month, LocalDate today, LocalDate retentionStart,
                       List<Membership> memberships) {
         if (month.atEndOfMonth().isBefore(retentionStart)) {
-            return new Month(Map.of(), Set.of(), Set.of(), "CODE_OUTSIDE_COVERAGE", null, false);
+            return new Month(Map.of(), Set.of(), "CODE_OUTSIDE_COVERAGE", null, false);
         }
         var developers = memberships.stream().filter(CodeStatisticsSource::developer).toList();
-        if (developers.isEmpty()) return new Month(Map.of(), Set.of(), Set.of(), null, null, false);
+        if (developers.isEmpty()) return new Month(Map.of(), Set.of(), null, null, false);
 
         Set<Long> teams = developers.stream().map(Membership::teamId).collect(Collectors.toSet());
         Map<Long, CodeRepositoryAccess.Catalog> catalogs = new HashMap<>();
@@ -73,14 +73,10 @@ public class CodeStatisticsSource {
         unmapped.removeAll(mapped);
         if (complete && depots.isEmpty()) unmapped.clear();
         Map<Key, Totals> data = new HashMap<>();
-        Set<LocalDate> ambiguous = new HashSet<>();
         if (!depots.isEmpty()) {
             for (var row : commits.selectVisible(org, depots, month.atDay(1), month.atEndOfMonth(), false)) {
                 var owner = identities.resolve(index, row);
-                if (owner.memberId() == null) {
-                    ambiguous.add(row.getCommitDate());
-                    continue;
-                }
+                if (owner.memberId() == null) continue;
                 if (!memberDepots.getOrDefault(owner.memberId(), Set.of()).contains(row.getDepotId())) continue;
                 boolean countOnly = CodeLinePolicy.commitCountOnly(row.getDepotName());
                 boolean known = "OK".equals(row.getDiffStatus()) && row.getAdditions() != null && row.getDeletions() != null;
@@ -90,7 +86,7 @@ public class CodeStatisticsSource {
             }
         }
         boolean noCoverage = !coverage.ready() && data.isEmpty();
-        return new Month(data, ambiguous, unmapped, noCoverage ? "CODE_COVERAGE" : null, syncedAt, coverage.partial());
+        return new Month(data, unmapped, noCoverage ? "CODE_COVERAGE" : null, syncedAt, coverage.partial());
     }
 
     private static boolean developer(Membership member) {

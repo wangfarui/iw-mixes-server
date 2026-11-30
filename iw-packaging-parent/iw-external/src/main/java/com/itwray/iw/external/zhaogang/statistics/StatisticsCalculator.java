@@ -244,7 +244,7 @@ final class StatisticsCalculator {
             additions += day.additions();
             deletions += day.deletions();
             if (day.worklogReason() != null) worklogReasons.add(day.worklogReason());
-            if (day.commitReason() == Reason.CODE_REPOSITORY_PARTIAL || day.commitReason() == Reason.CODE_AUTHOR_PARTIAL) {
+            if (day.commitReason() == Reason.CODE_REPOSITORY_PARTIAL) {
                 codeWarnings.add(day.commitReason());
             } else if (day.commitReason() != null) {
                 commitReasons.add(day.commitReason());

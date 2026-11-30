@@ -128,8 +128,7 @@ class StatisticsBuilder {
                 Reason linesReason = commitReason != null ? commitReason
                         : contribution != null && contribution.linesIncomplete() ? Reason.CODE_DIFF : null;
                 // Persist the coverage warning with the monthly facts so reused snapshots carry it too.
-                if (commitReason == null && commits.ambiguousDates().contains(date)) commitReason = Reason.CODE_AUTHOR_PARTIAL;
-                else if (commitReason == null && commits.repositoriesPartial()) commitReason = Reason.CODE_REPOSITORY_PARTIAL;
+                if (commitReason == null && commits.repositoriesPartial()) commitReason = Reason.CODE_REPOSITORY_PARTIAL;
                 days.add(new Day(user, date, hours, eligible, overtime.hours(), overtime.days(),
                         contribution == null ? 0 : contribution.commits(), contribution == null ? 0 : contribution.additions(),
                         contribution == null ? 0 : contribution.deletions(), worklogReason, commitReason, linesReason));

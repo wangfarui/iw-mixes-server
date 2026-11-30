@@ -164,15 +164,19 @@ class CodeStatsQueryServiceTest {
                 .thenReturn(List.of(
                         commit("s1", "e1", "n1", "2026-10-02T10:00:00", "OK", 100, 20, 2, "main"),
                         commit("s2", "e1", "n1", "2026-10-05T11:00:00", "OK", 20, 5, 1, "feature/a"),
-                        commit("s3", "e9", "n9", "2026-10-06T12:00:00", "SKIPPED_UNMAPPED", null, null, null, "main")));
+                        commit("s3", "e9", "n9", "2026-10-06T12:00:00", "OK", 1000, 500, 3, "main")));
 
         SelfStatistics statistics = service.selfStatistics(scope, range, completedScan(), false, true);
 
         assertEquals(30, statistics.daily().size());
         assertEquals("REST_DAY", statistics.daily().get(4).dayType());
         assertEquals(2, statistics.summary().commitCount());
+        assertEquals(120, statistics.summary().additions());
+        assertEquals(25, statistics.summary().deletions());
         assertEquals(2, statistics.summary().activeDays());
-        assertEquals(0, statistics.coverage().unmatchedCommitCount());
+        assertEquals(1, statistics.coverage().unmatchedCommitCount());
+        assertFalse(statistics.coverage().partial());
+        assertEquals(0, statistics.coverage().failedDiffCount());
         assertEquals(2, statistics.repositories().size());
         assertEquals(2, statistics.branches().size());
         assertEquals(1, statistics.hourly().get(11).commitCount());

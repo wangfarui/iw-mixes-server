@@ -78,6 +78,11 @@ class CodeStatisticsSourceMysqlTest {
                     """, scan, scan);
             insertCommit(jdbc, 1, "a", "OK", 3, 2);
             insertCommit(jdbc, 2, "a", "PENDING", null, null);
+            insertCommit(jdbc, 1, "u", "OK", 100, 200);
+            jdbc.update("""
+                    UPDATE external_zhaogang_shared_code_commit SET author_name_key=?
+                    WHERE coding_team_id=? AND sha=?
+                    """, CodeStatsSupport.nameKey("unknown author"), ORG, "u".repeat(40));
 
             var key = new CodeStatisticsSource.Key(1, TODAY.minusDays(1));
             var partial = read(source, "wide", "second");
@@ -89,7 +94,7 @@ class CodeStatisticsSourceMysqlTest {
             assertThat(narrowed.data()).containsExactlyEntriesOf(Map.of(key, new CodeStatisticsSource.Totals(1, 3, 2, false)));
             assertThat(narrowed.repositoriesPartial()).isFalse();
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM external_zhaogang_shared_code_commit WHERE coding_team_id=?",
-                    Integer.class, ORG)).isEqualTo(2);
+                    Integer.class, ORG)).isEqualTo(3);
 
             insertCommit(jdbc, 1, "b", CodeDiffFailure.TIMEOUT.status(), null, null);
             insertCommit(jdbc, 1, "c", "PENDING", null, null);
