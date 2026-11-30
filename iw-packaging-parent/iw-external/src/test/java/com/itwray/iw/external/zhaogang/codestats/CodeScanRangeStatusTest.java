@@ -2,6 +2,8 @@ package com.itwray.iw.external.zhaogang.codestats;
 
 import com.itwray.iw.external.mapper.*;
 import com.itwray.iw.external.zhaogang.ZhaogangProperties;
+import com.itwray.iw.external.zhaogang.codestats.entity.CodeStatsEntities.CommitEntity;
+import com.itwray.iw.external.zhaogang.codestats.entity.CodeStatsEntities.IdentityEntity;
 import com.itwray.iw.external.zhaogang.codestats.entity.CodeStatsEntities.ScanJobEntity;
 import org.junit.jupiter.api.Test;
 import java.time.*;
@@ -38,6 +40,9 @@ class CodeScanRangeStatusTest {
             var state=service.scanState(scope,CodeRange.parse("2026-11-01","2026-11-04",24,clock));
             assertEquals("COMPLETED",state.aggregateStatus());assertNull(state.months().get(0).error());
             assertEquals("PARTIAL",state.sync().status());
+            verify(commits).countIncompleteDiffs(100, "SELF", 1, LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 4));
+            verifyNoMoreInteractions(commits);
+            assertEquals(1L, state.sync().unavailableDiffCount());
         } finally {service.shutdown();}
     }
 
@@ -90,7 +95,7 @@ class CodeScanRangeStatusTest {
     }
 
     @Test
-    void sharedMonthsAndSyncSummaryReuseTheLatestRepositorySyncTime() {
+    void sharedMonthsReadCandidatesOnceWithinTheRequestedRangeAndReuseTheSyncTime() {
         var access = mock(CodeRepositoryAccess.class);
         var worker = mock(CodeScanWorker.class);
         when(worker.repositoryAccess()).thenReturn(access);
@@ -99,23 +104,49 @@ class CodeScanRangeStatusTest {
         var syncedAt = LocalDateTime.parse("2026-11-04T10:30:00");
         when(access.latestSyncedAt(100, catalog)).thenReturn(syncedAt);
         when(access.coverage(100, catalog, LocalDate.of(2026, 10, 25), LocalDate.of(2026, 10, 31), syncedAt))
-                .thenReturn(new CodeRepositoryAccess.Coverage(true, true, syncedAt));
+                .thenReturn(new CodeRepositoryAccess.Coverage(true, false, syncedAt));
         when(access.coverage(100, catalog, LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 4), syncedAt))
                 .thenReturn(new CodeRepositoryAccess.Coverage(true, false, syncedAt));
         var identities = mock(CodeIdentityResolver.class);
+        Map<String, IdentityEntity> index = Map.of();
         when(identities.organizationMappings(100)).thenReturn(List.of());
+        when(identities.mappingIndex(List.of())).thenReturn(index);
+        var october = diffCandidate(7, "fixture", LocalDate.of(2026, 10, 25));
+        var novemberOtherAuthor = diffCandidate(7, "fixture", LocalDate.of(2026, 11, 4));
+        var novemberCountOnly = diffCandidate(7, CodeLinePolicy.COMMIT_COUNT_ONLY_DEPOT, LocalDate.of(2026, 11, 4));
+        when(identities.resolve(index, october)).thenReturn(new CodeIdentityResolver.Resolved(1L, false));
+        when(identities.resolve(index, novemberOtherAuthor)).thenReturn(new CodeIdentityResolver.Resolved(2L, false));
+        when(commits.selectVisibleIncompleteDiffs(eq(100L), eq(catalog.depots()), eq(LocalDate.of(2026, 10, 25)),
+                eq(LocalDate.of(2026, 11, 4)), anyList())).thenReturn(List.of(october, novemberOtherAuthor, novemberCountOnly));
+        when(jobs.selectLatestSync(100, "SELF", 1)).thenReturn(job());
         var service = new CodeScanService(jobs, repos, commits, mock(CodeStatsViewCache.class),
                 worker, new ZhaogangProperties(), identities, clock);
         try {
             var state = service.scanState(scope, CodeRange.parse("2026-10-25", "2026-11-04", 24, clock));
             assertEquals(List.of("PARTIAL", "COMPLETED"), state.months().stream().map(CodeStatsModels.ScanMonth::status).toList());
+            assertTrue(state.months().get(0).error().contains("1 条"));
+            assertNull(state.months().get(1).error());
+            assertEquals(1L, state.sync().unavailableDiffCount());
             assertEquals(CodeStatsSupport.format(syncedAt), state.sync().lastFinishedAt());
             assertTrue(state.months().stream().allMatch(month -> state.sync().lastFinishedAt().equals(month.lastSuccessfulAt())));
             verify(access).latestSyncedAt(100, catalog);
+            verify(access).visible(scope);
             verify(access, times(2)).coverage(eq(100L), eq(catalog), any(LocalDate.class), any(LocalDate.class), eq(syncedAt));
             verify(access, never()).coverage(anyLong(), any(), any(), any());
+            verify(commits).selectVisibleIncompleteDiffs(eq(100L), eq(catalog.depots()), eq(LocalDate.of(2026, 10, 25)),
+                    eq(LocalDate.of(2026, 11, 4)), anyList());
+            verifyNoMoreInteractions(commits);
         } finally {
             service.shutdown();
         }
+    }
+
+    private static CommitEntity diffCandidate(long depot, String depotName, LocalDate date) {
+        var row = new CommitEntity();
+        row.setDepotId(depot);
+        row.setDepotName(depotName);
+        row.setCommitDate(date);
+        row.setDiffStatus(CodeDiffFailure.TIMEOUT.status());
+        return row;
     }
 }

@@ -88,6 +88,22 @@ public interface ZhaogangCodeCommitMapper extends BaseMapper<CommitEntity> {
                                      @Param("merge") boolean merge);
 
     @Select("""
+            <script>
+            select depot_id, depot_name, commit_date, author_email_hash, author_name_key, author_conflict, diff_status
+              from external_zhaogang_shared_code_commit
+             where coding_team_id = #{org} and scope_type = 'SHARED' and scope_id = 0
+               and commit_date between #{from} and #{to} and is_merge = 0
+               and diff_status in
+               <foreach collection="statuses" item="status" open="(" close=")" separator=",">#{status}</foreach>
+               and depot_id in
+               <foreach collection="depots" item="depot" open="(" close=")" separator=",">#{depot}</foreach>
+            </script>
+            """)
+    List<CommitEntity> selectVisibleIncompleteDiffs(@Param("org") long org, @Param("depots") Set<Long> depots,
+                                                   @Param("from") LocalDate from, @Param("to") LocalDate to,
+                                                   @Param("statuses") List<String> statuses);
+
+    @Select("""
             select * from external_zhaogang_shared_code_commit
              where coding_team_id = #{codingTeamId}
                and commit_date between #{from} and #{to} and is_merge = 0

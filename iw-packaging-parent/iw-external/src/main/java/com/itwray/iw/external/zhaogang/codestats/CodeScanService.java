@@ -32,7 +32,10 @@ import java.time.LocalDateTime;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -40,6 +43,8 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 @Component
 class CodeScanService implements CodeBackfillTrigger {
@@ -55,6 +60,8 @@ class CodeScanService implements CodeBackfillTrigger {
     private static final String STATUS_INTERRUPTED = "INTERRUPTED";
     private static final String STATUS_NOT_STARTED = "NOT_STARTED";
     private static final String DIFF_RETRY_COOLDOWN = "diff-retry";
+    private static final List<String> INCOMPLETE_DIFF_STATUSES = Stream.concat(Stream.of("PENDING", "FAILED", "TOO_LARGE"),
+            Arrays.stream(CodeDiffFailure.values()).map(CodeDiffFailure::status)).toList();
 
     private final ZhaogangCodeScanJobMapper jobMapper;
     private final ZhaogangCodeScanRepoMapper repoMapper;
@@ -101,9 +108,12 @@ class CodeScanService implements CodeBackfillTrigger {
         var access = worker.repositoryAccess();
         var catalog = access == null ? null : access.visible(scope);
         var syncedAt = catalog == null ? null : access.latestSyncedAt(scope.codingTeamId(), catalog);
+        Map<YearMonth, Long> gapsByMonth = catalog == null ? Map.of() : sharedDiffGaps(scope, range, catalog.depots());
         for (YearMonth month : range.months()) {
-            var scoped = scanMonth(scope, month, range);
-            months.add(catalog == null ? scoped : sharedMonth(scope, range, month, scoped, access, catalog, syncedAt));
+            Long sharedGaps = catalog == null ? null : gapsByMonth.getOrDefault(month, 0L);
+            var scoped = scanMonth(scope, month, range, sharedGaps);
+            months.add(sharedGaps == null ? scoped
+                    : sharedMonth(scope, range, month, scoped, access, catalog, syncedAt, sharedGaps));
         }
         boolean anyAvailable = months.stream().anyMatch(month -> month.retryAfterSeconds() == 0
                 && !STATUS_RUNNING.equals(month.status()) && !STATUS_QUEUED.equals(month.status()));
@@ -115,7 +125,7 @@ class CodeScanService implements CodeBackfillTrigger {
 
     private ScanMonth sharedMonth(CodeStatsModule.ScopeInfo scope, CodeRange range, YearMonth month,
                                   ScanMonth task, CodeRepositoryAccess access, CodeRepositoryAccess.Catalog catalog,
-                                  LocalDateTime latestSyncedAt) {
+                                  LocalDateTime latestSyncedAt, long gaps) {
         LocalDate from = range.from().isAfter(month.atDay(1)) ? range.from() : month.atDay(1);
         LocalDate to = range.to().isBefore(month.atEndOfMonth()) ? range.to() : month.atEndOfMonth();
         LocalDate today = LocalDate.now(clock);
@@ -124,7 +134,6 @@ class CodeScanService implements CodeBackfillTrigger {
         boolean active = STATUS_RUNNING.equals(task.status()) || STATUS_QUEUED.equals(task.status());
         var syncedAt = CodeStatsSupport.format(coverage.syncedAt());
         boolean ready = coverage.ready();
-        long gaps = incompleteDiffs(scope, from, to);
         String status = active ? task.status() : ready
                 ? coverage.partial() || gaps > 0 ? STATUS_PARTIAL : STATUS_COMPLETED
                 : STATUS_FAILED.equals(task.status()) ? STATUS_FAILED : STATUS_NOT_STARTED;
@@ -134,11 +143,13 @@ class CodeScanService implements CodeBackfillTrigger {
                 task.startedAt(), task.finishedAt(), syncedAt, task.cooldownUntil(), task.retryAfterSeconds(), message);
     }
 
-    private java.util.function.Predicate<CommitEntity> visibleDiffs(CodeStatsModule.ScopeInfo scope, boolean repositoryOnly) {
+    private Predicate<CommitEntity> visibleDiffs(CodeStatsModule.ScopeInfo scope) {
         var access = worker.repositoryAccess();
         if (access == null) return row -> true;
-        var depotIds = access.visible(scope).depots();
-        if (repositoryOnly) return row -> depotIds.contains(row.getDepotId());
+        return visibleDiffs(scope, access.visible(scope).depots());
+    }
+
+    private Predicate<CommitEntity> visibleDiffs(CodeStatsModule.ScopeInfo scope, Set<Long> depotIds) {
         var index = identities.mappingIndex(identities.organizationMappings(scope.codingTeamId()));
         var members = scope.scope() == Scope.SELF ? Set.of(scope.scopeId())
                 : scope.developmentMembers().stream().map(CodeStatsModule.MemberCredential::userId)
@@ -160,10 +171,11 @@ class CodeScanService implements CodeBackfillTrigger {
         if (latest == null) {
             return new CodeStatsModels.SyncInfo(enabled, properties.getCodeSyncFrom(), null, lastSuccess, nextSyncAt, "NOT_STARTED", 0);
         }
+        // Background warnings come from the task's recorded outcome. Range gaps are counted separately.
         return new CodeStatsModels.SyncInfo(enabled, latest.getSyncFrom().toString(),
                 latest.getSyncTo().toString(), lastSuccess,
                 nextSyncAt, latest.getStatus(), manualSyncRetryAfter(latest, now), latest.getId(),
-                value(latest.getFailedRepos()), incompleteDiffs(scope, latest.getSyncFrom(), latest.getSyncTo()));
+                value(latest.getFailedRepos()), value(latest.getFailedDiffs()));
     }
 
     boolean dataReady(ScanState scan) {
@@ -357,7 +369,7 @@ class CodeScanService implements CodeBackfillTrigger {
         LocalDate fromDate = continuous ? job.getSyncFrom() : YearMonth.parse(job.getMonth()).atDay(1);
         LocalDate toDate = continuous ? job.getSyncTo() : YearMonth.parse(job.getMonth()).atEndOfMonth();
         List<CommitEntity> diffRows = commitMapper.selectDiffFailures(scope.codingTeamId(), scope.scope().name(),
-                scope.scopeId(), fromDate, toDate).stream().filter(visibleDiffs(scope, false)).toList();
+                scope.scopeId(), fromDate, toDate).stream().filter(visibleDiffs(scope)).toList();
         int safeSize = Math.max(1, Math.min(100, pageSize));
         int safePage = Math.max(1, pageNumber);
         int from = Math.min(diffRows.size(), (safePage - 1) * safeSize);
@@ -402,7 +414,7 @@ class CodeScanService implements CodeBackfillTrigger {
         Set<CodeStatsModels.DiffRetryTarget> targets = Set.copyOf(request.targets());
         List<CommitEntity> matches = commitMapper.selectDiffFailures(scope.codingTeamId(), scope.scope().name(),
                 scope.scopeId(), from, to).stream()
-                .filter(visibleDiffs(scope, false))
+                .filter(visibleDiffs(scope))
                 .filter(row -> targets.contains(new CodeStatsModels.DiffRetryTarget(row.getDepotId(), row.getSha())))
                 .toList();
         if (matches.isEmpty() || matches.size() != targets.size()) {
@@ -567,16 +579,16 @@ class CodeScanService implements CodeBackfillTrigger {
         }
     }
 
-    private ScanMonth scanMonth(CodeStatsModule.ScopeInfo scope, YearMonth month, CodeRange range) {
+    private ScanMonth scanMonth(CodeStatsModule.ScopeInfo scope, YearMonth month, CodeRange range, Long sharedGaps) {
         ScanJobEntity latest = jobMapper.selectLatest(scope.codingTeamId(), scope.scope().name(),
-                scope.scopeId(), month.toString());
-        ScanJobEntity successful = jobMapper.selectLatestSuccessful(scope.codingTeamId(), scope.scope().name(),
                 scope.scopeId(), month.toString());
         LocalDateTime now = LocalDateTime.now(clock);
         if (latest == null) {
             return new ScanMonth(month.toString(), null, null, STATUS_NOT_STARTED, null,
                     new ScanProgress(0, 0, 0, 0, 0, 0, 0, 0), null, null, null, null, 0, null);
         }
+        ScanJobEntity successful = sharedGaps != null ? null : jobMapper.selectLatestSuccessful(
+                scope.codingTeamId(), scope.scope().name(), scope.scopeId(), month.toString());
         long retryAfter = retryAfterSeconds(latest, month, now);
         LocalDateTime cooldownUntil = cooldownUntil(latest, month);
         String status = latest.getStatus();
@@ -590,7 +602,8 @@ class CodeScanService implements CodeBackfillTrigger {
                     && value(latest.getFailedDiffs()) > 0))) {
             LocalDate fromDate = range.from().isAfter(month.atDay(1)) ? range.from() : month.atDay(1);
             LocalDate toDate = range.to().isBefore(month.atEndOfMonth()) ? range.to() : month.atEndOfMonth();
-            long incomplete = incompleteDiffs(scope, fromDate, toDate);
+            long incomplete = sharedGaps != null ? sharedGaps : commitMapper.countIncompleteDiffs(
+                    scope.codingTeamId(), scope.scope().name(), scope.scopeId(), fromDate, toDate);
             status = incomplete == 0 ? STATUS_COMPLETED : STATUS_PARTIAL;
             error = incomplete == 0 ? null : "当前查询范围有 " + incomplete + " 条提交的代码行未完整统计";
         }
@@ -606,18 +619,20 @@ class CodeScanService implements CodeBackfillTrigger {
                 && java.util.Set.of("SYNC", "SYNC_V2", "SNAPSHOT_V1").contains(job.getScanMode());
     }
 
-    private long incompleteDiffs(CodeStatsModule.ScopeInfo scope, LocalDate from, LocalDate to) {
-        if (from == null || to == null) return 0;
-        var access = worker.repositoryAccess();
-        if (access == null) {
-            return commitMapper.countIncompleteDiffs(scope.codingTeamId(), scope.scope().name(), scope.scopeId(), from, to);
-        }
-        var depots = access.visible(scope).depots();
-        if (depots.isEmpty()) return 0;
-        return commitMapper.selectVisible(scope.codingTeamId(), depots, from, to, false).stream()
-                .filter(row -> "PENDING".equals(row.getDiffStatus()) || CodeDiffFailure.isFailure(row.getDiffStatus()))
+    private Map<YearMonth, Long> sharedDiffGaps(CodeStatsModule.ScopeInfo scope, CodeRange range, Set<Long> depots) {
+        if (depots.isEmpty() || range.to().isBefore(range.from())) return Map.of();
+        var candidates = commitMapper.selectVisibleIncompleteDiffs(scope.codingTeamId(), depots, range.from(), range.to(),
+                INCOMPLETE_DIFF_STATUSES);
+        if (candidates.isEmpty()) return Map.of();
+
+        var visible = visibleDiffs(scope, depots);
+        Map<YearMonth, Long> counts = new HashMap<>();
+        candidates.stream()
+                .filter(row -> INCOMPLETE_DIFF_STATUSES.contains(row.getDiffStatus()))
                 .filter(row -> !CodeLinePolicy.commitCountOnly(row.getDepotName()))
-                .filter(visibleDiffs(scope, false)).count();
+                .filter(visible)
+                .forEach(row -> counts.merge(YearMonth.from(row.getCommitDate()), 1L, Long::sum));
+        return counts;
     }
 
     private ScanProgress progress(ScanJobEntity job) {

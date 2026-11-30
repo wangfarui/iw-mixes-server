@@ -51,7 +51,8 @@ class CodeStatisticsSourceMysqlTest {
 
         try (var session = new SqlSessionFactoryBuilder().build(configuration).openSession(true)) {
             var resolver = new CodeIdentityResolver(session.getMapper(ZhaogangCodeIdentityMapper.class));
-            var source = new CodeStatisticsSource(session.getMapper(ZhaogangCodeCommitMapper.class), resolver, directory);
+            var commits = session.getMapper(ZhaogangCodeCommitMapper.class);
+            var source = new CodeStatisticsSource(commits, resolver, directory);
             assertThat(read(source, "wide", "second").reason()).isEqualTo("CODE_COVERAGE");
 
             insertGrant(jdbc, "wide", "[1, 2]");
@@ -89,6 +90,24 @@ class CodeStatisticsSourceMysqlTest {
             assertThat(narrowed.repositoriesPartial()).isFalse();
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM external_zhaogang_shared_code_commit WHERE coding_team_id=?",
                     Integer.class, ORG)).isEqualTo(2);
+
+            insertCommit(jdbc, 1, "b", CodeDiffFailure.TIMEOUT.status(), null, null);
+            insertCommit(jdbc, 1, "c", "PENDING", null, null);
+            insertCommit(jdbc, 1, "d", "PENDING", null, null);
+            jdbc.update("""
+                    UPDATE external_zhaogang_shared_code_commit SET is_merge=1 WHERE coding_team_id=? AND sha=?
+                    """, ORG, "c".repeat(40));
+            jdbc.update("""
+                    UPDATE external_zhaogang_shared_code_commit SET commit_date='2026-11-24' WHERE coding_team_id=? AND sha=?
+                    """, ORG, "d".repeat(40));
+            assertThat(commits.selectVisibleIncompleteDiffs(ORG, Set.of(1L), TODAY.minusDays(1), TODAY,
+                    List.of("PENDING", CodeDiffFailure.TIMEOUT.status())))
+                    .singleElement().satisfies(row -> {
+                        assertThat(row.getDepotId()).isEqualTo(1L);
+                        assertThat(row.getCommitDate()).isEqualTo(TODAY.minusDays(1));
+                        assertThat(row.getDiffStatus()).isEqualTo(CodeDiffFailure.TIMEOUT.status());
+                        assertThat(row.getAuthorNameKey()).isEqualTo(CodeStatsSupport.nameKey("fixture member"));
+                    });
         } finally {
             directory.shutdown();
             jdbc.update("""
