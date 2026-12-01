@@ -93,7 +93,7 @@ class WorklogMirrorScheduler {
 
   @Scheduled(cron = "0 7 * * * *", zone = "Asia/Shanghai")
   void recent() {
-    schedule(clock.instant().minus(Duration.ofDays(7)).toEpochMilli());
+    schedule(clock.instant().minus(WorklogMirror.RECENT_RECONCILIATION_WINDOW).toEpochMilli());
   }
 
   @Scheduled(cron = "0 25 2 * * *", zone = "Asia/Shanghai")

@@ -308,6 +308,81 @@ class WorklogMirrorIntegrationTest {
   }
 
   @Test
+  void manualRefreshReconcilesRecentDeletionsEvenJustAfterARegularIncrement() {
+    long day = Duration.ofDays(1).toMillis();
+    remote.add(row(1, "2026-11-20", clock.millis() - 1000, 1));
+    remote.add(row(2, "2026-11-19", clock.millis() - day, 2));
+    remote.add(row(3, "2026-11-12", clock.millis() - 8 * day, 4));
+    var members = List.of(member);
+    mirror.scheduledRequest(context, null, members);
+    run();
+    var from = date("2026-11-01");
+    var to = date("2026-12-01");
+    var before = mirror.status(context, 1L, members);
+    remote.clear();
+
+    clock.advance(1000);
+    assertThat(mirror.request(context, 1L, members).running()).isTrue();
+    assertThat(mirror.total(context, 1L, members, from, to)).isEqualByComparingTo("7");
+    mirror.scheduledRequest(context, null, members);
+    run();
+
+    assertThat(mirror.rows(context, null, members, from, to, null, 10))
+        .extracting(Worklog::id).containsExactly(3L);
+    assertThat(mirror.total(context, 1L, members, from, to)).isEqualByComparingTo("4");
+    var after = mirror.status(context, 1L, members);
+    assertThat(after.syncedAt()).isNotEqualTo(before.syncedAt());
+    assertThat(after.dataVersion()).isNotEqualTo(before.dataVersion());
+    assertThat(after.partial()).isFalse();
+  }
+
+  @Test
+  void manualRefreshDuringAnIncrementReconcilesInTheFollowingRun() {
+    var members = List.of(member);
+    remote.add(row(1, "2026-11-19", clock.millis() - Duration.ofDays(1).toMillis(), 8));
+    mirror.scheduledRequest(context, null, members);
+    run();
+    var before = mirror.status(context, null, members);
+    clock.advance(900_000);
+    mirror.scheduledRequest(context, null, members);
+    assertThat(repo.claim(key(), "increment", clock.millis())).isTrue();
+    clock.advance(1000);
+    remote.clear();
+    mirror.request(context, null, members);
+    mirror.afterRegistration(context, member);
+    mirror.run(key(), "increment");
+
+    var pending = mirror.status(context, null, members);
+    assertThat(pending.running()).isTrue();
+    assertThat(pending.syncedAt()).isEqualTo(before.syncedAt());
+    var from = date("2026-11-01");
+    var to = date("2026-12-01");
+    assertThat(mirror.total(context, null, members, from, to)).isEqualByComparingTo("8");
+    clock.advance(1000);
+    run();
+    assertThat(mirror.total(context, null, members, from, to)).isZero();
+    assertThat(mirror.status(context, null, members).syncedAt()).isNotEqualTo(before.syncedAt());
+  }
+
+  @Test
+  void manualRefreshCollectsAnOlderIncrementalGapWithoutRemovingOldRows() {
+    var members = List.of(member);
+    long initialTime = clock.millis();
+    remote.add(row(1, "2026-11-19", initialTime - 1000, 8));
+    mirror.scheduledRequest(context, null, members);
+    run();
+
+    clock.advance(Duration.ofDays(8).toMillis());
+    remote.clear();
+    remote.add(row(2, "2026-11-20", initialTime + Duration.ofHours(1).toMillis(), 2));
+    mirror.request(context, null, members);
+    run();
+
+    assertThat(mirror.rows(context, null, members, date("2026-11-01"), date("2026-12-01"), null, 10))
+        .extracting(Worklog::id).containsExactly(2L, 1L);
+  }
+
+  @Test
   void reconciliationAppliesWorklogEditsAndDeletionsWithoutIncompleteCoverage() {
     remote.add(row(1, "2026-10-19", clock.millis() - 86_400_000, 4));
     remote.add(row(2, "2026-11-19", clock.millis() - 1000, 2));
@@ -397,7 +472,7 @@ class WorklogMirrorIntegrationTest {
                     clock.millis(),
                     remote,
                     Map.of(),
-                    false,
+                    -1,
                     false, java.util.Set.of("fixture"), false, 1, () -> {}))
         .isInstanceOf(IllegalStateException.class);
     mirror.run(key(), "new");
@@ -598,7 +673,7 @@ class WorklogMirrorIntegrationTest {
   }
 
   @Test
-  void registrationDuringActiveTaskPersistsFollowupAndIgnoresManualCooldown() {
+  void registrationDuringActiveTaskPersistsFollowupAndQueuesImmediatelyAfterSuccess() {
     mirror.request(context, null, List.of(member));
     assertThat(repo.claim(key(), "active", clock.millis())).isTrue();
     mirror.afterRegistration(context, member);
@@ -784,7 +859,7 @@ class WorklogMirrorIntegrationTest {
   }
 
   @Test
-  void refreshDuringRunningHistoryFollowsUpWithRecentIncrementBeforeContinuingHistory() {
+  void refreshDuringRunningHistoryReconcilesRecentWorklogsBeforeContinuingHistory() {
     mirror.status(context, null, List.of(member));
     runOne();
     var source = repo.source(key());
@@ -794,7 +869,8 @@ class WorklogMirrorIntegrationTest {
     mirror.run(key(), "history");
     var completed = repo.source(key());
     assertThat(completed.historyBefore()).isLessThan(source.historyBefore());
-    assertThat(completed.requestedFrom()).isEqualTo(-1);
+    assertThat(completed.requestedFrom())
+        .isEqualTo(clock.millis() - Duration.ofDays(7).toMillis());
     assertThat(completed.incrementAt()).isLessThan(clock.millis());
     runOne();
     assertThat(repo.source(key()).incrementAt()).isEqualTo(clock.millis());

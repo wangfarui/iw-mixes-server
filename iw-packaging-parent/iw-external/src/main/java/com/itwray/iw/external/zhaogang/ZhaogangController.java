@@ -247,7 +247,7 @@ public class ZhaogangController {
     }
 
     @PostMapping("/worklogs/sync")
-    @Operation(summary = "请求工时增量同步")
+    @Operation(summary = "请求工时增量同步并核对最近七天记录")
     public GeneralResponse<com.itwray.iw.external.zhaogang.worklog.WorklogModels.SyncStatus> triggerWorklogSync(
             @RequestParam @NotBlank String scope, @RequestParam(required=false) Long workbenchTeamId,
             HttpServletRequest request, HttpServletResponse response) {

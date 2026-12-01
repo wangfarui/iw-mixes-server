@@ -16,6 +16,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** Atomic publication and persisted leases. No credential values are stored here. */
 @Repository
 class WorklogMirrorRepository {
+  private static final int RECONCILIATION_RERUN = 2;
+
   record Source(
       String key,
       long teamId,
@@ -157,19 +159,36 @@ class WorklogMirrorRepository {
         Map.of("key", key, "priority", priority));
   }
 
+  void requestRecentReconciliation(String key, long from, int priority) {
+    // Keep the leased window fixed and merge an already queued reconciliation into the request.
+    jdbc.update(
+        """
+        UPDATE external_zhaogang_worklog_source SET
+          requested_from=CASE WHEN state='RUNNING' THEN requested_from
+            WHEN state='QUEUED' AND requested_from>=0 THEN LEAST(requested_from,:from) ELSE :from END,
+          incremental=IF(state='RUNNING',incremental,1),
+          rerun_requested=IF(state='RUNNING',:reconciliationRerun,0),
+          priority_no=IF(state IN ('QUEUED','RUNNING'),LEAST(priority_no,:priority),:priority),
+          retry_after=0,state=IF(state='RUNNING','RUNNING','QUEUED')
+        WHERE source_key=:key AND state NOT IN ('MISSING','RETIRED')
+        """,
+        Map.of("key", key, "from", from, "priority", priority, "reconciliationRerun", RECONCILIATION_RERUN));
+  }
+
   void incrementalRequest(String key, int priority) {
     queue(key, -1, true, priority);
     // A queued history chunk yields to fresh data; a running chunk commits then follows up.
     jdbc.update(
         """
-        UPDATE external_zhaogang_worklog_source SET requested_from=-1,incremental=1,
+        UPDATE external_zhaogang_worklog_source SET
+          requested_from=IF(incremental=1 AND requested_from>=0,requested_from,-1),incremental=1,
           priority_no=LEAST(priority_no,:priority) WHERE source_key=:key AND state='QUEUED'
         """,
         Map.of("key", key, "priority", priority));
     jdbc.update(
         """
         UPDATE external_zhaogang_worklog_source SET rerun_requested=1
-        WHERE source_key=:key AND state='RUNNING' AND incremental=0
+        WHERE source_key=:key AND state='RUNNING' AND incremental=0 AND rerun_requested=0
         """,
         Map.of("key", key));
     prioritize(key, priority);
@@ -178,7 +197,7 @@ class WorklogMirrorRepository {
   void requestRerun(String key) {
     jdbc.update(
         "UPDATE external_zhaogang_worklog_source SET rerun_requested=1 WHERE source_key=:key AND"
-            + " state='RUNNING'",
+            + " state='RUNNING' AND rerun_requested=0",
         Map.of("key", key));
   }
 
@@ -215,9 +234,12 @@ class WorklogMirrorRepository {
   void fail(String key, String lease, boolean blocked, String warning, long now) {
     jdbc.update(
         """
-                UPDATE external_zhaogang_worklog_source SET state=IF(rerun_requested=1,'QUEUED','FAILED'),warning=:warning,
-                blocked=GREATEST(blocked,:blocked),lease_until=0,retry_after=:retry
-                ,incremental=IF(rerun_requested=1,1,incremental),requested_from=IF(rerun_requested=1,-1,requested_from),rerun_requested=0
+                UPDATE external_zhaogang_worklog_source SET state=IF(rerun_requested>0,'QUEUED','FAILED'),warning=:warning,
+                blocked=GREATEST(blocked,:blocked),lease_until=0,retry_after=:retry,
+                incremental=IF(rerun_requested>0,1,incremental),
+                requested_from=CASE WHEN rerun_requested=:reconciliationRerun THEN :recentFrom
+                  WHEN rerun_requested=1 THEN -1 ELSE requested_from END,
+                rerun_requested=0
                 WHERE source_key=:key AND lease_id=:lease AND state='RUNNING'
                 """,
         Map.of(
@@ -230,7 +252,11 @@ class WorklogMirrorRepository {
             "warning",
             warning,
             "retry",
-            now + 60_000));
+            now + 60_000,
+            "reconciliationRerun",
+            RECONCILIATION_RERUN,
+            "recentFrom",
+            WorklogMirror.recentReconciliationFrom(now)));
   }
 
   record ProjectCoverage(long through, long historyBefore) {}
@@ -365,7 +391,7 @@ class WorklogMirrorRepository {
       long now,
       List<Worklog> rows,
       Map<com.itwray.iw.external.zhaogang.CodingIssueSnapshotLoader.IssueKey, Issue> issues,
-      boolean reconcile,
+      long reconcileFrom,
       boolean incomplete,
       Set<String> projects,
       boolean history,
@@ -378,7 +404,7 @@ class WorklogMirrorRepository {
           if (access.revision() != accessRevision || !access.projects().containsAll(projects))
             throw new WorklogMirror.ReadProblem("SOURCE_CHANGED", "工时项目可见范围已变化，请重新同步");
           publishDeletionFacts.run();
-          if (reconcile && !projects.isEmpty()) {
+          if (reconcileFrom >= 0 && !projects.isEmpty()) {
             // Mark only entries absent from the published result. Toggling every row through
             // missing would invalidate aggregate readers even when visibility did not change.
             var seen = new HashSet<>(rows.stream().map(Worklog::id).toList());
@@ -386,7 +412,7 @@ class WorklogMirrorRepository {
                 SELECT worklog_id FROM external_zhaogang_worklog_entry
                 WHERE source_key=:key AND project_name IN (:projects)
                   AND created_at>=:from AND created_at<=:through AND missing=0
-                """, Map.of("key", source.key(), "from", from, "through", through, "projects", projects), Long.class)
+                """, Map.of("key", source.key(), "from", reconcileFrom, "through", through, "projects", projects), Long.class)
                 .stream().filter(id -> !seen.contains(id)).toList();
             for (int i = 0; i < absent.size(); i += 500) {
               jdbc.update("""
@@ -466,11 +492,14 @@ class WorklogMirrorRepository {
           boolean moreHistory = historyBefore > WorklogMirror.INITIAL_FROM;
           jdbc.update(
               """
-                    UPDATE external_zhaogang_worklog_source SET state=IF(rerun_requested=1 OR :moreHistory,'QUEUED','READY'),synced_through=GREATEST(synced_through,:through),history_before=:historyBefore,
-                    increment_at=CASE WHEN incremental=1 THEN :now ELSE increment_at END,
+                    UPDATE external_zhaogang_worklog_source SET state=IF(rerun_requested>0 OR :moreHistory,'QUEUED','READY'),synced_through=GREATEST(synced_through,:through),history_before=:historyBefore,
+                    increment_at=IF(incremental=1 AND rerun_requested<>:reconciliationRerun,:now,increment_at),
                     data_version=data_version+1,blocked=0,incomplete=:incomplete,warning=:warning,lease_until=0,
-                    priority_no=IF(rerun_requested=1,0,IF(:moreHistory,30,priority_no)),
-                    incremental=IF(rerun_requested=1,1,IF(:moreHistory,0,incremental)),requested_from=IF(rerun_requested=1,-1,IF(:moreHistory,-2,requested_from)),rerun_requested=0
+                    priority_no=IF(rerun_requested>0,0,IF(:moreHistory,30,priority_no)),
+                    incremental=IF(rerun_requested>0,1,IF(:moreHistory,0,incremental)),
+                    requested_from=CASE WHEN rerun_requested=:reconciliationRerun THEN :recentFrom
+                      WHEN rerun_requested=1 THEN -1 WHEN :moreHistory THEN -2 ELSE requested_from END,
+                    rerun_requested=0
                     WHERE source_key=:key AND lease_id=:lease
                     """,
               Map.of(
@@ -486,6 +515,10 @@ class WorklogMirrorRepository {
                   historyBefore,
                   "now",
                   now,
+                  "reconciliationRerun",
+                  RECONCILIATION_RERUN,
+                  "recentFrom",
+                  WorklogMirror.recentReconciliationFrom(now),
                   "incomplete",
                   incomplete,
                   "warning",

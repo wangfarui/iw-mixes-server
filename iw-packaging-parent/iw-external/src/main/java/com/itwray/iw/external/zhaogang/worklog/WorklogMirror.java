@@ -30,6 +30,7 @@ import org.springframework.stereotype.Component;
 class WorklogMirror {
   private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(WorklogMirror.class);
   static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+  static final Duration RECENT_RECONCILIATION_WINDOW = Duration.ofDays(7);
   static final long INITIAL_FROM =
       LocalDate.of(2026, 1, 1).atStartOfDay(ZONE).toInstant().toEpochMilli();
   private final WorklogMirrorRepository repo;
@@ -212,15 +213,17 @@ class WorklogMirror {
   }
 
   SyncStatus request(Context context, Long team, List<MemberCredential> members) {
-    return request(context, team, members, 5);
+    ensure(context, team, members);
+    long now = clock.millis();
+    repo.scope(scopeKey(context, team, members), now, true);
+    for (var key : keys(context, team, members)) {
+      repo.requestRecentReconciliation(key, recentReconciliationFrom(now), 5);
+    }
+    return status(context, team, members);
   }
 
   SyncStatus scheduledRequest(Context context, Long team, List<MemberCredential> members) {
-    return request(context, team, members, 10);
-  }
-
-  private SyncStatus request(
-      Context context, Long team, List<MemberCredential> members, int priority) {
+    int priority = 10;
     var before = status(context, team, members);
     if (before.running()) {
       repo.scope(scopeKey(context, team, members), clock.millis(), true);
@@ -229,13 +232,17 @@ class WorklogMirror {
       }
       return before;
     }
-    // Repeated clicks within 10 seconds share the successful round.
+    // Background discovery can reuse a just-completed successful scan.
     long latest =
         ensure(context, team, members).stream().mapToLong(Source::incrementAt).min().orElse(0);
     if (latest > 0 && !before.partial() && clock.millis() - latest < 10_000) return before;
     repo.scope(scopeKey(context, team, members), clock.millis(), true);
     for (var key : keys(context, team, members)) repo.incrementalRequest(key, priority);
     return status(context, team, members);
+  }
+
+  static long recentReconciliationFrom(long now) {
+    return Math.max(INITIAL_FROM, now - RECENT_RECONCILIATION_WINDOW.toMillis());
   }
 
   void verifyCredential(long org, long user, Long workbenchTeamId) {
@@ -400,19 +407,30 @@ class WorklogMirror {
       long historyBoundary = coverage.values().stream().mapToLong(WorklogMirrorRepository.ProjectCoverage::historyBefore)
           .max().orElse(INITIAL_FROM);
       boolean firstProject = coverage.values().stream().anyMatch(project -> project.through() == 0);
-      boolean history = !firstProject && source.requestedFrom() == -2 && historyBoundary > INITIAL_FROM;
-      boolean reconcile = !firstProject && source.requestedFrom() >= 0 && source.through() > 0;
+      long requestedFrom = source.requestedFrom();
+      boolean history = !firstProject && requestedFrom == -2 && historyBoundary > INITIAL_FROM;
+      boolean manual = source.incremental() && requestedFrom >= 0;
+      long reconcileFrom = requestedFrom >= 0 && source.through() > 0 && (manual || !firstProject)
+          ? Math.max(INITIAL_FROM, requestedFrom) : -1;
       long through = history ? historyBoundary - 1 : clock.millis();
-      long from = history ? monthStart(through) : reconcile ? Math.max(INITIAL_FROM, source.requestedFrom())
-          : coverage.values().stream().mapToLong(project -> project.through() == 0 ? monthStart(through)
-              : Math.max(INITIAL_FROM, project.through() - 600_000)).min().orElse(through);
+      long from;
+      if (history) {
+        from = monthStart(through);
+      } else if (reconcileFrom >= 0 && !manual) {
+        from = reconcileFrom;
+      } else {
+        from = coverage.values().stream().mapToLong(project -> project.through() == 0 ? monthStart(through)
+            : Math.max(INITIAL_FROM, project.through() - 600_000)).min().orElse(through);
+        // Cover any older incremental gap while limiting absence checks to the requested window.
+        if (reconcileFrom >= 0) from = Math.min(from, reconcileFrom);
+      }
       Set<String> projects = coverage.entrySet().stream()
           .filter(entry -> !history || entry.getValue().historyBefore() == historyBoundary)
           .map(Map.Entry::getKey).collect(Collectors.toSet());
       var rows = projects.isEmpty() ? new LinkedHashMap<Long, Worklog>()
           : fetch(source, lease, token, from, through, projects);
       // A changing offset result must not invalidate previously observed records.
-      if (!projects.isEmpty() && (reconcile || firstProject || history)
+      if (!projects.isEmpty() && (reconcileFrom >= 0 || firstProject || history)
           && !rows.equals(fetch(source, lease, token, from, through, projects)))
         throw new ReadProblem("UNSTABLE", "CODING 工时分页结果发生变化，将在下次同步重试");
       Map<IssueKey, Issue> snapshots = new LinkedHashMap<>();
@@ -465,7 +483,7 @@ class WorklogMirror {
           clock.millis(),
           new ArrayList<>(rows.values()),
           snapshots,
-          reconcile,
+          reconcileFrom,
           incomplete,
           projects,
           history,
