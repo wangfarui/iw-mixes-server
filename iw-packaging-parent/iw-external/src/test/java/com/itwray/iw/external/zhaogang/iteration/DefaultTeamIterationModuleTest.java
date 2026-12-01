@@ -1146,7 +1146,7 @@ class DefaultTeamIterationModuleTest {
     }
 
     @Test
-    void detailUsesPersistedCodingWorklogSummaryWithoutReadingCodingWorklogs() {
+    void detailUsesCodingAssigneeAndPersistedWorklogSummaryWithoutReadingCodingWorklogs() {
         TeamIterationRepository repository = mock(TeamIterationRepository.class);
         CodingOpenApiPort coding = mock(CodingOpenApiPort.class);
         IssueEntity subTask = linkedIssue(2L, CodingIssueType.SUB_TASK, 7780L, "数据来源修复");
@@ -1157,7 +1157,8 @@ class DefaultTeamIterationModuleTest {
                 stored(selfMember(), List.of(subTask), List.of(localAudit))));
         when(coding.issue("token", "project-a", 7780L)).thenReturn(new CodingOpenApiPort.Issue(
                 7780L, "SUB_TASK", "子工作项", 31L, "数据来源修复", "项目A", true, 17780L,
-                "已完成", "COMPLETED", new BigDecimal("8")));
+                "已完成", "COMPLETED", new BigDecimal("8"), null, null, null, null, null,
+                null, null, null, "成员 A", null, null, null, 42L));
         DefaultTeamIterationModule module = new DefaultTeamIterationModule(repository, coding,
                 new CodingIssueUrlParser());
 
@@ -1165,6 +1166,7 @@ class DefaultTeamIterationModuleTest {
 
         assertThat(result.recordedHours()).isEqualByComparingTo(BigDecimal.ZERO);
         assertThat(result.recordedWorklogCount()).isZero();
+        assertThat(result.assigneeUserId()).isEqualTo(42L);
         verify(coding, never()).issueWorklogs(anyString(), anyString(), anyLong());
     }
 

@@ -217,7 +217,8 @@ public interface CodingOpenApiPort {
                  String projectDisplayName, boolean subtask, long id, String statusName, String statusType,
                  BigDecimal workingHours, String description, Long parentCode, String parentProjectName,
                  String parentType, String parentTypeName, String developmentTeam, String definitionOfDone,
-                 String taskType, String assigneeName, String priority, String onlineBug, String bugPriority) {
+                 String taskType, String assigneeName, String priority, String onlineBug, String bugPriority,
+                 Long assigneeUserId) {
 
         public Issue(long code, String type, String typeName, long issueTypeId, String title,
                      String projectDisplayName, boolean subtask, long id, String statusName, String statusType,
@@ -226,7 +227,7 @@ public interface CodingOpenApiPort {
                      String taskType, String assigneeName, String priority) {
             this(code, type, typeName, issueTypeId, title, projectDisplayName, subtask, id, statusName, statusType,
                     workingHours, description, parentCode, parentProjectName, parentType, parentTypeName,
-                    developmentTeam, definitionOfDone, taskType, assigneeName, priority, null, null);
+                    developmentTeam, definitionOfDone, taskType, assigneeName, priority, null, null, null);
         }
 
         public Issue(long code, String type, String typeName, long issueTypeId, String title,

@@ -1171,7 +1171,7 @@ class DefaultTeamIterationModule implements TeamIterationModule {
                     issue.assigneeName(), type == CodingIssueType.SUB_TASK
                             ? StringUtils.defaultIfBlank(issue.priority(), entity.getPriority()) : null,
                     type == CodingIssueType.REQUIREMENT ? entity.getPrototypeUrl() : null,
-                    Boolean.TRUE.equals(entity.getManuallyLinked()));
+                    Boolean.TRUE.equals(entity.getManuallyLinked()), issue.assigneeUserId());
         } catch (CodingOpenApiException error) {
             return snapshotIssue(actor, entity, false, error.isPermissionDenied()
                             ? error.permissionMessage() : "当前令牌无法读取该 CODING 事项",
@@ -1224,7 +1224,7 @@ class DefaultTeamIterationModule implements TeamIterationModule {
                 hideBoundSnapshot ? null : recordedWorklogCount(entity, worklogs), null,
                 hideBoundSnapshot ? null : entity.getPriority(),
                 CodingIssueType.REQUIREMENT.name().equals(entity.getIssueType()) ? entity.getPrototypeUrl() : null,
-                Boolean.TRUE.equals(entity.getManuallyLinked()));
+                Boolean.TRUE.equals(entity.getManuallyLinked()), null);
     }
 
     private IssueSource source(IssueEntity entity) {

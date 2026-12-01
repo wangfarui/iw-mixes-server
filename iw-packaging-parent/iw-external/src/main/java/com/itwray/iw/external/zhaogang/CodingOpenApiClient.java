@@ -57,6 +57,8 @@ class CodingOpenApiClient implements CodingOpenApiPort {
     private static final Logger log = LoggerFactory.getLogger(CodingOpenApiClient.class);
 
     private static final ZoneId CHINA_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final List<String> ISSUE_ASSIGNEE_FIELDS =
+            List.of("Assignee", "AssigneeUser", "AssigneeInfo", "Handler", "Owner", "Processor");
 
     private final ZhaogangProperties properties;
 
@@ -665,13 +667,24 @@ class CodingOpenApiClient implements CodingOpenApiPort {
                 namedField(item, "开发团队", "DevelopmentTeam"),
                 namedField(item, "DoD", "DOD", "Definition of Done"),
                 namedField(item, "任务类型", "TaskType"), assigneeName, StringUtils.trimToNull(text(item, "Priority")),
-                namedField(item, "是否线上Bug", "是否线上 Bug"), namedField(item, "Bug优先级", "Bug 优先级"));
+                namedField(item, "是否线上Bug", "是否线上 Bug"), namedField(item, "Bug优先级", "Bug 优先级"),
+                issueAssigneeId(item));
+    }
+
+    private Long issueAssigneeId(JsonNode item) {
+        Long direct = positiveLong(item, "AssigneeId", "AssigneeUserId");
+        if (direct != null) return direct;
+        for (String field : ISSUE_ASSIGNEE_FIELDS) {
+            Long nested = positiveLong(item.path(field), "UserId", "Id");
+            if (nested != null) return nested;
+        }
+        return null;
     }
 
     private String issueAssigneeName(JsonNode item) {
         String direct = text(item, "AssigneeName", "AssigneeUserName", "HandlerName", "OwnerName", "ProcessorName");
         if (StringUtils.isNotBlank(direct)) return direct;
-        for (String container : List.of("Assignee", "AssigneeUser", "AssigneeInfo", "Handler", "Owner", "Processor")) {
+        for (String container : ISSUE_ASSIGNEE_FIELDS) {
             JsonNode user = item.path(container);
             if (user.isTextual() && StringUtils.isNotBlank(user.asText())) return user.asText();
             String nested = text(user, "Name", "DisplayName", "NickName", "Nickname", "GlobalKey", "Username", "UserName");

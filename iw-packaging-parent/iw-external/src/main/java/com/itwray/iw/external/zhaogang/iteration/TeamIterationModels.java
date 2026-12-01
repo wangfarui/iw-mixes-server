@@ -246,7 +246,7 @@ public final class TeamIterationModels {
                                  LocalDateTime syncedAt, LocalDateTime createdAt, List<IssueWorklog> worklogs,
                                  List<IterationIssue> children, BigDecimal recordedHours,
                                  Integer recordedWorklogCount, String assigneeName, String priority, String prototypeUrl,
-                                 boolean manuallyLinked) {
+                                 boolean manuallyLinked, Long assigneeUserId) {
         public IterationIssue {
             worklogs = worklogs == null ? List.of() : List.copyOf(worklogs);
             children = children == null ? List.of() : List.copyOf(children);
@@ -265,7 +265,7 @@ public final class TeamIterationModels {
             this(id, parentId, source, url, projectName, issueId, issueCode, issueType, issueTypeName,
                     title, description, statusName, available, warning, syncStatus, syncMessage, developmentTeam,
                     definitionOfDone, estimatedHours, taskType, onlineBug, bugPriority, syncedAt, createdAt,
-                    worklogs, children, recordedHours, recordedWorklogCount, null, null, null, false);
+                    worklogs, children, recordedHours, recordedWorklogCount, null, null, null, false, null);
         }
 
         public IterationIssue(long id, Long parentId, IssueSource source, String url, String projectName,
@@ -279,7 +279,7 @@ public final class TeamIterationModels {
             this(id, parentId, source, url, projectName, issueId, issueCode, issueType, issueTypeName,
                     title, description, statusName, available, warning, syncStatus, syncMessage, developmentTeam,
                     definitionOfDone, estimatedHours, taskType, onlineBug, bugPriority, syncedAt, createdAt,
-                    worklogs, children, null, null, null, null, null, false);
+                    worklogs, children, null, null, null, null, null, false, null);
         }
     }
 

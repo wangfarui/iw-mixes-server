@@ -244,7 +244,7 @@ class CodingOpenApiClientTest {
     }
 
     @Test
-    void issueReadsAssigneeNameFromNestedUser() throws Exception {
+    void issueReadsAssigneeFromNestedUser() throws Exception {
         CodingOpenApiClient client = client(exchange -> respond(exchange, """
                 {"Response":{"Issue":{"Id":7550,"Code":7550,"Name":"进项发票核销","Type":"REQUIREMENT","Assignee":{"Id":9292850,"Name":"安德(孙乃鹏)"},"IssueTypeDetail":{"Name":"需求"},"Project":{"Name":"yuncunzheng","DisplayName":"基础服务阿米巴"}}}}
                 """));
@@ -252,6 +252,7 @@ class CodingOpenApiClientTest {
         CodingOpenApiPort.Issue issue = client.issue("test-token", "yuncunzheng", 7550L);
 
         assertEquals("安德(孙乃鹏)", issue.assigneeName());
+        assertEquals(9292850L, issue.assigneeUserId());
     }
 
     @Test
