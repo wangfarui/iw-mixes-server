@@ -88,6 +88,7 @@ class DefaultTeamIterationModule implements TeamIterationModule {
     private final CodingIssueMetadataCatalog metadataCatalog;
     private final TeamIterationReleasePlanResolver releasePlanResolver;
     private final CodingIssueSnapshotLoader issueSnapshotLoader;
+    private final IterationSettingsService iterationSettings;
     private org.springframework.context.ApplicationEventPublisher eventPublisher;
     private com.itwray.iw.external.zhaogang.worklog.WorklogMutationJournal mutationJournal;
 
@@ -116,7 +117,7 @@ class DefaultTeamIterationModule implements TeamIterationModule {
                                CodingIssueUrlParser urlParser, WorkbenchTeamModule workbenchTeams,
                                CodingIssueMetadataCatalog metadataCatalog,
                                TeamIterationReleasePlanResolver releasePlanResolver) {
-        this(repository, coding, urlParser, workbenchTeams, metadataCatalog, releasePlanResolver, null);
+        this(repository, coding, urlParser, workbenchTeams, metadataCatalog, releasePlanResolver, null, null);
     }
 
     @Autowired
@@ -124,7 +125,7 @@ class DefaultTeamIterationModule implements TeamIterationModule {
                                CodingIssueUrlParser urlParser, WorkbenchTeamModule workbenchTeams,
                                CodingIssueMetadataCatalog metadataCatalog,
                                TeamIterationReleasePlanResolver releasePlanResolver,
-                               CodingIssueSnapshotLoader issueSnapshotLoader) {
+                               CodingIssueSnapshotLoader issueSnapshotLoader, IterationSettingsService iterationSettings) {
         this.repository = repository;
         this.coding = coding;
         this.urlParser = urlParser;
@@ -132,6 +133,7 @@ class DefaultTeamIterationModule implements TeamIterationModule {
         this.metadataCatalog = metadataCatalog;
         this.releasePlanResolver = releasePlanResolver;
         this.issueSnapshotLoader = issueSnapshotLoader;
+        this.iterationSettings = iterationSettings;
     }
 
     @Override
@@ -267,8 +269,8 @@ class DefaultTeamIterationModule implements TeamIterationModule {
     @Override
     public IterationIssue addRootIssue(Actor actor, long iterationId, CreateChildIssueCommand command) {
         requireMember(actor, requireStored(iterationId));
-        validateChild(command);
-        IssueEntity entity = saveWorkbenchIssue(actor, iterationId, null, "", command, IssueSyncStatus.NOT_REQUIRED);
+        validateChild(command, false);
+        IssueEntity entity = saveWorkbenchIssue(actor, iterationId, null, "", command, IssueSyncStatus.NOT_REQUIRED, false);
         return toIssue(actor, entity, Map.of(), Map.of(), new HashSet<>());
     }
 
@@ -329,12 +331,14 @@ class DefaultTeamIterationModule implements TeamIterationModule {
         if (command != null && command.issueType() == CodingIssueType.TASK) {
             throw new TeamIterationException("任务只能从 CODING 关联");
         }
-        validateChild(command);
+        String projectName = isCodingBacked(parent) ? parent.getProjectName() : "";
+        boolean ignoreTaskType = command != null && ignoresTaskType(actor, command.issueType(), projectName);
+        validateChild(command, ignoreTaskType);
         validateChildType(CodingIssueType.valueOf(parent.getIssueType()), command.issueType());
         boolean canSync = isCodingBacked(parent) && command.issueType() != CodingIssueType.REQUIREMENT;
         IssueSyncStatus syncStatus = canSync ? IssueSyncStatus.PENDING : IssueSyncStatus.NOT_REQUIRED;
-        String projectName = isCodingBacked(parent) ? parent.getProjectName() : "";
-        IssueEntity entity = saveWorkbenchIssue(actor, iterationId, parentIssueId, projectName, command, syncStatus);
+        IssueEntity entity = saveWorkbenchIssue(actor, iterationId, parentIssueId, projectName, command, syncStatus,
+                ignoreTaskType);
         if (Boolean.TRUE.equals(command.syncToCoding()) && syncStatus == IssueSyncStatus.PENDING) {
             try {
                 return performIssueSync(actor, iterationId, entity, stored.issues(), stored.worklogs(), true);
@@ -347,12 +351,13 @@ class DefaultTeamIterationModule implements TeamIterationModule {
     }
 
     private IssueEntity saveWorkbenchIssue(Actor actor, long iterationId, Long parentId, String projectName,
-                                           CreateChildIssueCommand command, IssueSyncStatus syncStatus) {
+                                           CreateChildIssueCommand command, IssueSyncStatus syncStatus,
+                                           boolean ignoreTaskType) {
         return repository.addChildIssue(iterationId, parentId, projectName,
                 command.issueType(), typeName(command.issueType()), command.title().trim(),
                 StringUtils.trimToNull(command.description()), StringUtils.trimToNull(command.developmentTeam()),
                 StringUtils.trimToNull(command.definitionOfDone()), command.estimatedHours(),
-                StringUtils.trimToNull(command.taskType()), command.onlineBug(),
+                ignoreTaskType ? null : StringUtils.trimToNull(command.taskType()), command.onlineBug(),
                 StringUtils.trimToNull(command.bugPriority()),
                 command.issueType() == CodingIssueType.SUB_TASK
                         ? StringUtils.defaultIfBlank(command.priority(), "1").trim() : null, syncStatus, actor);
@@ -371,6 +376,9 @@ class DefaultTeamIterationModule implements TeamIterationModule {
             return new IssueCreationOptions(issueType, List.of(), List.of(), List.of(), List.of());
         }
         if (isCodingBacked(parent)) {
+            if (ignoresTaskType(actor, issueType, parent.getProjectName())) {
+                return new IssueCreationOptions(issueType, List.of(), List.of(), List.of(), List.of(), true);
+            }
             return metadataCatalog.creationOptions(actor.token(), parent.getProjectName(), issueType);
         }
         return localChildIssueOptions(actor, stored, parent, issueType);
@@ -383,6 +391,9 @@ class DefaultTeamIterationModule implements TeamIterationModule {
         IssueEntity issue = stored.issues().stream().filter(item -> item.getId() == issueId).findFirst()
                 .orElseThrow(() -> new TeamIterationException("事项不存在"));
         CodingIssueType type = CodingIssueType.valueOf(issue.getIssueType());
+        if (StringUtils.isBlank(issue.getTaskType()) && ignoresTaskType(actor, type, issue.getProjectName())) {
+            return new IssueCreationOptions(type, List.of(), List.of(), List.of(), List.of(), true);
+        }
         if (type == CodingIssueType.REQUIREMENT || type == CodingIssueType.TASK
                 || (issue.getParentId() == null && StringUtils.isBlank(issue.getProjectName()))) {
             return new IssueCreationOptions(type, List.of(), List.of(), List.of(), List.of());
@@ -429,7 +440,8 @@ class DefaultTeamIterationModule implements TeamIterationModule {
             throw new TeamIterationException("事项正在同步，暂时不能编辑");
         }
         CodingIssueType type = CodingIssueType.valueOf(issue.getIssueType());
-        validateIssueUpdate(type, command);
+        validateIssueUpdate(type, command, StringUtils.isBlank(issue.getTaskType())
+                && ignoresTaskType(actor, type, issue.getProjectName()));
         UpdateIssueCommand normalized = normalize(type, command, issue);
         if (isCodingBacked(issue)) {
             modifyCodingIssue(actor, issue, type, normalized);
@@ -598,8 +610,9 @@ class DefaultTeamIterationModule implements TeamIterationModule {
                                             List<IssueEntity> issues, List<IssueWorklogEntity> worklogs,
                                             boolean returnFailure) {
         CodingIssueType type = CodingIssueType.valueOf(entity.getIssueType());
-        validateSyncFields(entity, type);
         IssueEntity codingParent = codingParentFor(type, entity, issues);
+        validateSyncFields(entity, type, StringUtils.isBlank(entity.getTaskType())
+                && ignoresTaskType(actor, type, codingParent.getProjectName()));
         Long parentCode = type == CodingIssueType.DEFECT ? null : codingParent.getIssueCode();
         CodingIssueMetadataCatalog.IssueMetadata metadata;
         try {
@@ -1259,10 +1272,12 @@ class DefaultTeamIterationModule implements TeamIterationModule {
                     "DoD", "DOD", "Definition of Done"));
         } else if (type == CodingIssueType.SUB_TASK) {
             priority = StringUtils.defaultIfBlank(entity.getPriority(), "0");
-            if (metadataCatalog.findField(metadata, "任务类型") != null) {
-                addCustom(customFields, metadataCatalog.customValue(metadata, entity.getTaskType(), "任务类型"));
-            } else {
-                issueTypeId = metadataCatalog.taskIssueTypeId(metadata, entity.getTaskType());
+            if (StringUtils.isNotBlank(entity.getTaskType())) {
+                if (metadataCatalog.findField(metadata, "任务类型") != null) {
+                    addCustom(customFields, metadataCatalog.customValue(metadata, entity.getTaskType(), "任务类型"));
+                } else {
+                    issueTypeId = metadataCatalog.taskIssueTypeId(metadata, entity.getTaskType());
+                }
             }
         } else if (type == CodingIssueType.DEFECT) {
             addCustom(customFields, metadataCatalog.customValue(metadata,
@@ -1553,7 +1568,12 @@ class DefaultTeamIterationModule implements TeamIterationModule {
         }
     }
 
-    private void validateChild(CreateChildIssueCommand command) {
+    private boolean ignoresTaskType(Actor actor, CodingIssueType type, String projectName) {
+        return type == CodingIssueType.SUB_TASK && iterationSettings != null
+                && iterationSettings.ignoresTaskType(actor, projectName);
+    }
+
+    private void validateChild(CreateChildIssueCommand command, boolean ignoreTaskType) {
         if (command == null || command.issueType() == null) throw new TeamIterationException("请选择事项类型");
         if (StringUtils.isBlank(command.title()) || command.title().trim().length() > 256) {
             throw new TeamIterationException("事项标题不能为空且不能超过 256 个字符");
@@ -1580,7 +1600,7 @@ class DefaultTeamIterationModule implements TeamIterationModule {
                         || command.estimatedHours().scale() > 2) {
                     throw new TeamIterationException("预估工时必须为小于 10000、最多两位小数的小时数");
                 }
-                if (StringUtils.isBlank(command.taskType())) {
+                if (!ignoreTaskType && StringUtils.isBlank(command.taskType())) {
                     throw new TeamIterationException("子工作项必须维护任务类型");
                 }
             }
@@ -1709,18 +1729,18 @@ class DefaultTeamIterationModule implements TeamIterationModule {
         if (command.registeredAt() == null) throw new TeamIterationException("请选择登记时间");
     }
 
-    private void validateSyncFields(IssueEntity entity, CodingIssueType type) {
+    private void validateSyncFields(IssueEntity entity, CodingIssueType type, boolean ignoreTaskType) {
         CreateChildIssueCommand command = new CreateChildIssueCommand(type, entity.getTitle(), entity.getDescription(),
                 entity.getDevelopmentTeam(), entity.getDefinitionOfDone(), entity.getEstimatedHours(),
                 entity.getTaskType(), entity.getOnlineBug(), entity.getBugPriority(), null, entity.getPriority());
-        validateChild(command);
+        validateChild(command, ignoreTaskType);
     }
 
-    private void validateIssueUpdate(CodingIssueType type, UpdateIssueCommand command) {
+    private void validateIssueUpdate(CodingIssueType type, UpdateIssueCommand command, boolean ignoreTaskType) {
         if (command == null) throw new TeamIterationException("事项信息不能为空");
         validateChild(new CreateChildIssueCommand(type, command.title(), command.description(),
                 command.developmentTeam(), command.definitionOfDone(), command.estimatedHours(),
-                command.taskType(), command.onlineBug(), command.bugPriority(), null, command.priority()));
+                command.taskType(), command.onlineBug(), command.bugPriority(), null, command.priority()), ignoreTaskType);
     }
 
     private com.itwray.iw.external.zhaogang.team.WorkbenchTeamModels.Actor toWorkbenchActor(Actor actor) {

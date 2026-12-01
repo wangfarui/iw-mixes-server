@@ -1,8 +1,10 @@
 package com.itwray.iw.external.zhaogang.iteration;
 
+import com.itwray.iw.external.mapper.ZhaogangIterationTaskTypeProjectMapper;
 import com.itwray.iw.external.zhaogang.CodingOpenApiException;
 import com.itwray.iw.external.zhaogang.CodingOpenApiPort;
 import com.itwray.iw.external.zhaogang.CodingIssueSnapshotLoader;
+import com.itwray.iw.external.zhaogang.ZhaogangProperties;
 import com.itwray.iw.external.zhaogang.iteration.TeamIterationModels.Actor;
 import com.itwray.iw.external.zhaogang.iteration.TeamIterationModels.IssueCodingLink;
 import com.itwray.iw.external.zhaogang.iteration.TeamIterationModels.IssuePrototypeLink;
@@ -852,7 +854,7 @@ class DefaultTeamIterationModuleTest {
                 new CodingIssueSnapshotLoader.Lookup(
                         codingIssue(8001L, "REQUIREMENT", "需求", "更新后的需求", false), null)));
         DefaultTeamIterationModule module = new DefaultTeamIterationModule(repository, coding,
-                new CodingIssueUrlParser(), null, new CodingIssueMetadataCatalog(coding), null, snapshots);
+                new CodingIssueUrlParser(), null, new CodingIssueMetadataCatalog(coding), null, snapshots, null);
 
         module.updateIssue(actor, 1L, 2L, new UpdateIssueCommand("更新后的需求", "更新说明",
                 null, null, null, null, null, null));
@@ -885,6 +887,58 @@ class DefaultTeamIterationModuleTest {
                 ArgumentCaptor.forClass(CodingOpenApiPort.ModifyIssueRequest.class);
         verify(coding).modifyIssue(eq("token"), request.capture());
         assertThat(request.getValue().statusId()).isEqualTo(9L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void configuredProjectCreatesSubTaskWithoutTaskType(boolean hasCustomTaskType) {
+        var repository = mock(TeamIterationRepository.class);
+        var coding = mock(CodingOpenApiPort.class);
+        var mapper = mock(ZhaogangIterationTaskTypeProjectMapper.class);
+        var settings = new IterationSettingsService(mapper, new ZhaogangProperties());
+        var projectActor = new Actor(actor.userId(), actor.userName(), actor.avatar(), actor.token(), actor.teamKey(), 77L, null);
+        var module = new DefaultTeamIterationModule(repository, coding, new CodingIssueUrlParser(),
+                null, new CodingIssueMetadataCatalog(coding), null, null, settings);
+        IssueEntity root = linkedIssue(1L, CodingIssueType.REQUIREMENT, 7000L, "采购需求");
+        IssueEntity child = localIssue(2L, 1L, CodingIssueType.SUB_TASK, "实现接口");
+        child.setTaskType(null);
+        child.setPriority("3");
+        when(repository.findById(1L)).thenReturn(Optional.of(stored(selfMember(), List.of(root))));
+        when(mapper.countProject(77L, "project-a")).thenReturn(1);
+
+        var options = module.issueCreationOptions(projectActor, 1L, 1L, CodingIssueType.SUB_TASK);
+        assertThat(options.ignoreTaskType()).isTrue();
+        assertThat(options.taskTypes()).isEmpty();
+        verifyNoInteractions(coding);
+
+        when(repository.addChildIssue(eq(1L), eq(1L), eq("project-a"), eq(CodingIssueType.SUB_TASK),
+                eq("子工作项"), eq("实现接口"), any(), any(), any(), eq(new BigDecimal("2")),
+                isNull(), any(), any(), eq("3"), eq(IssueSyncStatus.PENDING), eq(projectActor))).thenReturn(child);
+        when(repository.claimIssueSync(1L, 2L, projectActor)).thenReturn(true);
+        when(coding.issueTypes("token", "project-a")).thenReturn(List.of(
+                new CodingOpenApiPort.IssueType(31L, "子工作项", "SUB_TASK", true)));
+        when(coding.issueFields("token", "project-a", "SUB_TASK", 31L)).thenReturn(hasCustomTaskType
+                ? List.of(selectField(201L, "任务类型", "开发", "development")) : List.of());
+        var remote = codingIssue(8001L, "SUB_TASK", "子工作项", "实现接口", true);
+        when(coding.createIssue(eq("token"), any(CodingOpenApiPort.CreateIssueRequest.class))).thenReturn(remote);
+        var synced = linkedChild(2L, 1L, CodingIssueType.SUB_TASK, 8001L, "实现接口");
+        when(repository.markIssueSynced(eq(1L), eq(2L), anyString(), anyString(), anyLong(), eq(8001L),
+                eq(CodingIssueType.SUB_TASK), anyString(), anyLong(), anyString(), anyString(), eq(7000L), any()))
+                .thenReturn(synced);
+        when(coding.issue("token", "project-a", 8001L)).thenReturn(remote);
+        var command = new CreateChildIssueCommand(CodingIssueType.SUB_TASK, "实现接口", null,
+                null, null, new BigDecimal("2"), null, null, null, true, "3");
+        assertThat(module.addChildIssue(projectActor, 1L, 1L, command).syncStatus()).isEqualTo(IssueSyncStatus.SYNCED);
+
+        var request = ArgumentCaptor.forClass(CodingOpenApiPort.CreateIssueRequest.class);
+        verify(coding).createIssue(eq("token"), request.capture());
+        assertThat(request.getValue().customFieldValues()).isEmpty();
+        assertThat(request.getValue().issueTypeId()).isEqualTo(31L);
+        assertThat(request.getValue().priority()).isEqualTo("3");
+
+        when(mapper.countProject(77L, "project-a")).thenReturn(0);
+        assertThatThrownBy(() -> module.addChildIssue(projectActor, 1L, 1L, command))
+                .isInstanceOf(TeamIterationException.class).hasMessage("子工作项必须维护任务类型");
     }
 
     @Test

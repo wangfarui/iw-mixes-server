@@ -189,7 +189,13 @@ public final class TeamIterationModels {
 
     public record IssueCreationOptions(CodingIssueType issueType, List<SelectionOption> developmentTeams,
                                        List<SelectionOption> definitionsOfDone, List<SelectionOption> taskTypes,
-                                       List<SelectionOption> bugPriorities) {
+                                       List<SelectionOption> bugPriorities, boolean ignoreTaskType) {
+        public IssueCreationOptions(CodingIssueType issueType, List<SelectionOption> developmentTeams,
+                                    List<SelectionOption> definitionsOfDone, List<SelectionOption> taskTypes,
+                                    List<SelectionOption> bugPriorities) {
+            this(issueType, developmentTeams, definitionsOfDone, taskTypes, bugPriorities, false);
+        }
+
         public IssueCreationOptions {
             developmentTeams = developmentTeams == null ? List.of() : List.copyOf(developmentTeams);
             definitionsOfDone = definitionsOfDone == null ? List.of() : List.copyOf(definitionsOfDone);

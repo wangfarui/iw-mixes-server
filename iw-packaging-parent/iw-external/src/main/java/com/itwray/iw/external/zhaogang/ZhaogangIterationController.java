@@ -1,6 +1,7 @@
 package com.itwray.iw.external.zhaogang;
 
 import com.itwray.iw.common.GeneralResponse;
+import com.itwray.iw.external.zhaogang.iteration.IterationSettingsService;
 import com.itwray.iw.external.zhaogang.iteration.TeamIterationModels.Actor;
 import com.itwray.iw.external.zhaogang.iteration.TeamIterationModels.IssueCodingLink;
 import com.itwray.iw.external.zhaogang.iteration.TeamIterationModels.IssuePrototypeLink;
@@ -58,12 +59,35 @@ public class ZhaogangIterationController {
     private final ZhaogangSessionManager sessionManager;
     private final TeamIterationModule module;
     private final ZhaogangProperties properties;
+    private final IterationSettingsService settings;
 
     public ZhaogangIterationController(ZhaogangSessionManager sessionManager, TeamIterationModule module,
-                                       ZhaogangProperties properties) {
+                                       ZhaogangProperties properties, IterationSettingsService settings) {
         this.sessionManager = sessionManager;
         this.module = module;
         this.properties = properties;
+        this.settings = settings;
+    }
+
+    @GetMapping("/iteration-settings")
+    public GeneralResponse<IterationSettingsService.Settings> settings(HttpServletRequest request,
+                                                                       HttpServletResponse response) {
+        return GeneralResponse.success(settings.settings(actor(request, response)));
+    }
+
+    @PutMapping("/iteration-settings/ignore-task-type-projects/{projectName}")
+    public GeneralResponse<Void> saveIgnoreTaskTypeProject(@PathVariable String projectName,
+            @RequestBody(required = false) IterationSettingsService.ProjectAliasCommand command,
+            HttpServletRequest request, HttpServletResponse response) {
+        settings.saveProject(actor(request, response), projectName, command);
+        return GeneralResponse.success();
+    }
+
+    @DeleteMapping("/iteration-settings/ignore-task-type-projects/{projectName}")
+    public GeneralResponse<Void> removeIgnoreTaskTypeProject(@PathVariable String projectName,
+                                                              HttpServletRequest request, HttpServletResponse response) {
+        settings.removeProject(actor(request, response), projectName);
+        return GeneralResponse.success();
     }
 
     @GetMapping("/iterations")
