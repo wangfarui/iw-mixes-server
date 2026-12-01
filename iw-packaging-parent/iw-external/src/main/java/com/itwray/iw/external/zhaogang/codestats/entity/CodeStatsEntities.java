@@ -133,6 +133,7 @@ public final class CodeStatsEntities {
         private Long codingUserId;
         private Boolean ignored;
         private String authorName;
+        private String identityValue;
         private String source;
         private Long updatedBy;
         private LocalDateTime createTime;

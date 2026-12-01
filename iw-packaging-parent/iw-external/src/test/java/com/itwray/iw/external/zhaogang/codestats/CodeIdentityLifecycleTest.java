@@ -1,6 +1,8 @@
 package com.itwray.iw.external.zhaogang.codestats;
 
 import com.itwray.iw.external.mapper.*;
+import com.itwray.iw.external.zhaogang.CodingOpenApiPort;
+import com.itwray.iw.external.zhaogang.CodingOpenApiPort.CodingUserProfile;
 import com.itwray.iw.external.zhaogang.codestats.entity.CodeStatsEntities.IdentityEntity;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
@@ -20,13 +22,14 @@ class CodeIdentityLifecycleTest {
     final ZhaogangCodeCommitMapper commits = mock(ZhaogangCodeCommitMapper.class);
 
     CodeIdentityLifecycleTest() {
-        when(mapper.insertDefault(anyLong(), anyLong(), anyString(), anyString(), anyString())).thenAnswer(call -> {
+        when(mapper.saveDefault(anyLong(), anyLong(), anyString(), anyString(), anyString(), anyString())).thenAnswer(call -> {
             String type=call.getArgument(2), key=call.getArgument(3);
             String compound=type+":"+key;
             if(rows.containsKey(compound)) return 0;
             IdentityEntity row = row(type,key,call.getArgument(1));
             row.setId((long)rows.size()+1); row.setScopeType("SELF"); row.setScopeId(call.getArgument(1));
             row.setSource("DEFAULT"); row.setAuthorName(call.getArgument(4));
+            row.setIdentityValue(call.getArgument(5));
             rows.put(compound,row); return 1;
         });
         when(mapper.selectByScope(anyLong(), eq("SELF"), anyLong())).thenAnswer(call -> rows.values().stream()
@@ -38,11 +41,14 @@ class CodeIdentityLifecycleTest {
 
     @Test
     void initializesTwoDefaultsAndDeleteDoesNotRecreateOrAffectOtherIdentity() {
-        var profile = new CodeStatsViewCache.CachedProfile(1,"Self","",CodeStatsSupport.emailHash("self@example.com"),100,0);
+        var profile = new CodingUserProfile(1, "Self", "", "Self@Example.com", 100);
         resolver.initializeDefaults(100,1,profile);
         assertEquals(2,rows.size());
+        String emailHash = CodeStatsSupport.emailHash(profile.email());
+        assertEquals(profile.email(), rows.get("EMAIL:" + emailHash).getIdentityValue());
         String before=resolver.signature(self);
         IdentityEntity name=rows.get("NAME:"+CodeStatsSupport.nameKey("Self"));
+        assertEquals(profile.name(), name.getIdentityValue());
         service().delete(context,name.getId());
         resolver.initializeDefaults(100,1,profile);
         assertEquals(2,rows.size());
@@ -50,12 +56,12 @@ class CodeIdentityLifecycleTest {
         assertNotEquals(before,resolver.signature(self));
         var index=resolver.mappingIndex(resolver.mappings(self));
         assertNull(resolver.resolve(index,null,CodeStatsSupport.nameKey("Self")).memberId());
-        assertEquals(1L,resolver.resolve(index,profile.emailHash(),"unknown").memberId());
+        assertEquals(1L,resolver.resolve(index,emailHash,"unknown").memberId());
     }
 
     @Test
     void canonicalTeamMappingsImmediatelyReflectMemberDeletion() {
-        resolver.initializeDefaults(100,1,new CodeStatsViewCache.CachedProfile(1,"Self","","hash",100,0));
+        resolver.initializeDefaults(100, 1, new CodingUserProfile(1, "Self", "", "self@example.com", 100));
         var team=scope(CodeStatsModels.Scope.WORKBENCH_TEAM);
         assertEquals(resolver.signature(self),resolver.signature(team));
         String before=resolver.signature(team);
@@ -90,6 +96,53 @@ class CodeIdentityLifecycleTest {
         rows.put("x",foreign);
         assertThrows(RuntimeException.class,()->service().delete(context,99));
         verify(mapper,never()).updateById(any(IdentityEntity.class));
+    }
+
+    @Test
+    void personalAndTeamMappingsDisplayTheSameCompleteValues() {
+        var team = scope(CodeStatsModels.Scope.WORKBENCH_TEAM);
+        when(directory.resolve(context, CodeStatsModels.Scope.WORKBENCH_TEAM, 9L)).thenReturn(team);
+        var profile = new CodingUserProfile(1, "Git  Author", "", "Git.Author@Example.com", 100);
+        resolver.initializeDefaults(100, 1, profile);
+        var legacy = row("EMAIL", CodeStatsSupport.emailHash("legacy@example.com"), 1L);
+        legacy.setId(3L);
+        legacy.setScopeId(1L);
+        legacy.setSource("SELF");
+        legacy.setAuthorName("l***@example.com");
+        rows.put("legacy", legacy);
+
+        var service = service();
+        var expected = List.of("", profile.name(), profile.email());
+        var teamMappings = service.identities(context, "WORKBENCH_TEAM", 9L, "", 1, 20).mappings();
+        var personalMappings = service.identities(context, "SELF", null, "", 1, 20).mappings();
+        assertEquals(expected, teamMappings.stream().map(CodeStatsModels.IdentityMapping::displayValue).toList());
+        assertEquals(expected, personalMappings.stream().map(CodeStatsModels.IdentityMapping::displayValue).toList());
+        assertEquals(List.of(profile.email()),
+                service.identities(context, "WORKBENCH_TEAM", 9L, "git.author@", 1, 20).mappings().stream()
+                        .map(CodeStatsModels.IdentityMapping::displayValue).toList());
+        assertEquals(List.of(profile.email()),
+                service.identities(context, "SELF", null, "git.author@", 1, 20).mappings().stream()
+                        .map(CodeStatsModels.IdentityMapping::displayValue).toList());
+    }
+
+    @Test
+    void initializationUsesOnlyMembersOwnProfileAndSkipsCachedLookup() {
+        var coding = mock(CodingOpenApiPort.class);
+        var defaults = new CodeIdentityDefaults(coding, resolver, cache);
+        var member = self.members().get(0);
+        when(coding.currentUserProfile(member.token()))
+                .thenReturn(new CodingUserProfile(2, "Other", "", "other@example.com", 100))
+                .thenReturn(new CodingUserProfile(1, "Self", "", "Self@Example.com", 100));
+        assertThrows(RuntimeException.class, () -> defaults.ensureMember(100, member));
+        assertTrue(rows.isEmpty());
+        verify(cache, never()).markIdentityProfileInitialized(anyString());
+        defaults.ensureMember(100, member);
+        verify(cache).markIdentityProfileInitialized(anyString());
+
+        when(cache.identityProfileInitialized(anyString())).thenReturn(true);
+        defaults.ensureMember(100, member);
+        verify(coding, times(2)).currentUserProfile(member.token());
+        assertEquals(2, rows.size());
     }
 
     private CodeIdentityService service() {

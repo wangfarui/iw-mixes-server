@@ -7,7 +7,6 @@ import com.itwray.iw.external.mapper.ZhaogangCodeScanRepoMapper;
 import com.itwray.iw.external.zhaogang.CodingOpenApiException;
 import com.itwray.iw.external.zhaogang.CodingOpenApiPort;
 import com.itwray.iw.external.zhaogang.CodingRequestLimiter;
-import com.itwray.iw.external.zhaogang.CodingOpenApiPort.CodingUserProfile;
 import com.itwray.iw.external.zhaogang.CodingOpenApiPort.CodingCommitDiff;
 import com.itwray.iw.external.zhaogang.CodingOpenApiPort.CodingCommit;
 import com.itwray.iw.external.zhaogang.CodingOpenApiPort.CodingCommitPage;
@@ -19,7 +18,6 @@ import com.itwray.iw.external.zhaogang.CodingResponseTooLargeException;
 import com.itwray.iw.external.zhaogang.ZhaogangProperties;
 import com.itwray.iw.external.zhaogang.credential.CodingCredentialService;
 import com.itwray.iw.external.zhaogang.codestats.CodeStatsModels.Scope;
-import com.itwray.iw.external.zhaogang.codestats.CodeStatsViewCache.CachedProfile;
 import com.itwray.iw.external.zhaogang.codestats.entity.CodeStatsEntities.CommitEntity;
 import com.itwray.iw.external.zhaogang.codestats.entity.CodeStatsEntities.IdentityEntity;
 import com.itwray.iw.external.zhaogang.codestats.entity.CodeStatsEntities.ScanJobEntity;
@@ -60,6 +58,7 @@ class CodeScanWorker {
     private CodeScanCheckpointStore checkpoints;
     private final ZhaogangCodeCommitMapper commitMapper;
     private final CodeIdentityResolver identities;
+    private final CodeIdentityDefaults identityDefaults;
     private final CodeStatsViewCache cache;
     private final ZhaogangProperties properties;
     private final Clock clock;
@@ -81,9 +80,9 @@ class CodeScanWorker {
     CodeScanWorker(CodingOpenApiPort coding, ZhaogangCodeScanJobMapper jobMapper,
                    ZhaogangCodeScanRepoMapper repoMapper, ZhaogangCodeCommitMapper commitMapper,
                    CodeIdentityResolver identities, CodeStatsViewCache cache, ZhaogangProperties properties,
-                   CodeGitLineStats gitLineStats) {
+                   CodeGitLineStats gitLineStats, CodeIdentityDefaults identityDefaults) {
         this(coding, jobMapper, repoMapper, commitMapper, identities, cache, properties,
-                Clock.system(CodeStatsSupport.CHINA_ZONE), gitLineStats);
+                Clock.system(CodeStatsSupport.CHINA_ZONE), gitLineStats, identityDefaults);
     }
 
     CodeScanWorker(CodingOpenApiPort coding, ZhaogangCodeScanJobMapper jobMapper,
@@ -98,12 +97,21 @@ class CodeScanWorker {
                    ZhaogangCodeScanRepoMapper repoMapper, ZhaogangCodeCommitMapper commitMapper,
                    CodeIdentityResolver identities, CodeStatsViewCache cache, ZhaogangProperties properties,
                    Clock clock, CodeGitLineStats gitLineStats) {
+        this(coding, jobMapper, repoMapper, commitMapper, identities, cache, properties,
+                clock, gitLineStats, new CodeIdentityDefaults(coding, identities, cache));
+    }
+
+    private CodeScanWorker(CodingOpenApiPort coding, ZhaogangCodeScanJobMapper jobMapper,
+                           ZhaogangCodeScanRepoMapper repoMapper, ZhaogangCodeCommitMapper commitMapper,
+                           CodeIdentityResolver identities, CodeStatsViewCache cache, ZhaogangProperties properties,
+                           Clock clock, CodeGitLineStats gitLineStats, CodeIdentityDefaults identityDefaults) {
         this.coding = coding;
         this.jobMapper = jobMapper;
         this.repoMapper = repoMapper;
         this.checkpoints = new CodeScanCheckpointStore(repoMapper);
         this.commitMapper = commitMapper;
         this.identities = identities;
+        this.identityDefaults = identityDefaults;
         this.cache = cache;
         this.properties = properties;
         this.clock = clock;
@@ -259,12 +267,8 @@ class CodeScanWorker {
 
     private void applyIdentities(ScanInput input, ScanJobEntity job) {
         for (CodeStatsModule.MemberCredential member : input.scope().members()) {
-            if (member.managedStatistics()) {
-                identities.initializeDirectoryName(input.scope().codingTeamId(), member.userId(), member.userName());
-            }
-            if (StringUtils.isBlank(member.token())) continue;
             try {
-                identities.initializeDefaults(input.scope().codingTeamId(), member.userId(), profile(member));
+                identityDefaults.ensureMember(input.scope().codingTeamId(), member);
             } catch (CodingOpenApiException failure) {
                 if (input.scope().scope() == Scope.SELF) throw failure;
                 if (!member.managedStatistics()) job.setCoverageIncomplete(true);
@@ -272,21 +276,6 @@ class CodeScanWorker {
         }
         job.setStage("DISCOVERING");
         save(job);
-    }
-
-    private CachedProfile profile(CodeStatsModule.MemberCredential member) {
-        String fingerprint = CodingCredentialService.fingerprint(member.token());
-        CachedProfile cached = cache.profile(fingerprint).orElse(null);
-        if (cached != null) return cached;
-        try {
-            CodingUserProfile profile = coding.currentUserProfile(member.token());
-            CachedProfile value = new CachedProfile(profile.id(), profile.name(), profile.avatar(),
-                    CodeStatsSupport.emailHash(profile.email()), profile.teamId(), System.currentTimeMillis());
-            cache.putProfile(fingerprint, value);
-            return value;
-        } catch (RuntimeException e) {
-            return null;
-        }
     }
 
     private Map<Long, List<BranchPlan>> discoverBranches(ScanInput input, ScanJobEntity job,

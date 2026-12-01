@@ -152,6 +152,7 @@ public class ZhaogangCodeStatsController {
                                                                     @RequestParam(defaultValue = "20") int pageSize,
                                                                     HttpServletRequest request,
                                                                     HttpServletResponse response) {
+        response.setHeader(org.springframework.http.HttpHeaders.CACHE_CONTROL, "private, no-store");
         return GeneralResponse.success(module.identities(context(request, response), scope, workbenchTeamId,
                 keyword, pageNumber, pageSize));
     }
@@ -161,6 +162,7 @@ public class ZhaogangCodeStatsController {
     public GeneralResponse<CodeStatsModels.IdentityMapping> createIdentity(
             @Valid @RequestBody CodeStatsModels.CreateIdentityRequest command,
             HttpServletRequest request, HttpServletResponse response) {
+        response.setHeader(org.springframework.http.HttpHeaders.CACHE_CONTROL, "private, no-store");
         return GeneralResponse.success(module.createIdentity(context(request, response), command));
     }
 
@@ -170,6 +172,7 @@ public class ZhaogangCodeStatsController {
             @PathVariable @Min(1) long id,
             @Valid @RequestBody CodeStatsModels.UpdateIdentityRequest command,
             HttpServletRequest request, HttpServletResponse response) {
+        response.setHeader(org.springframework.http.HttpHeaders.CACHE_CONTROL, "private, no-store");
         return GeneralResponse.success(module.updateIdentity(context(request, response), id, command));
     }
 

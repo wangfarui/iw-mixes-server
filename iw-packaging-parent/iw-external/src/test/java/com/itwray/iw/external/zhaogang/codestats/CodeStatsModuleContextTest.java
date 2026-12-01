@@ -23,6 +23,7 @@ class CodeStatsModuleContextTest {
                 .withBean(ZhaogangCodeScanRepoMapper.class, () -> mock(ZhaogangCodeScanRepoMapper.class))
                 .withBean(ZhaogangCodeCommitMapper.class, () -> mock(ZhaogangCodeCommitMapper.class))
                 .withBean(CodeIdentityResolver.class, () -> mock(CodeIdentityResolver.class))
+                .withBean(CodeIdentityDefaults.class)
                 .withBean(CodingRequestLimiter.class)
                 .withBean(CodeGitLineStats.class)
                 .withBean(CodeScanWorker.class)

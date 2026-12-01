@@ -70,9 +70,10 @@ class CodeIdentityService {
                 .filter(item -> !CodeIdentityResolver.DELETED.equals(item.getSource()))
                 .filter(item -> normalizedKeyword.isEmpty()
                         || StringUtils.defaultString(item.getAuthorName()).toLowerCase(Locale.ROOT)
-                        .contains(normalizedKeyword))
+                        .contains(normalizedKeyword)
+                        || fullIdentityValue(item).toLowerCase(Locale.ROOT).contains(normalizedKeyword))
                 .sorted(Comparator.comparing(IdentityEntity::getId).reversed())
-                .map(item -> toMapping(item, scope, members))
+                .map(item -> toMapping(item, members))
                 .toList();
 
         List<Candidate> candidates = new ArrayList<>();
@@ -112,14 +113,16 @@ class CodeIdentityService {
         entity.setIdentityKey(key);
         entity.setCodingUserId(context.userId());
         entity.setIgnored(false);
-        entity.setAuthorName(CodeIdentityResolver.EMAIL.equals(type)
+        entity.setIdentityValue(request.identityValue());
+        String displaySnapshot = CodeIdentityResolver.EMAIL.equals(type)
                 ? CodeStatsSupport.maskEmail(request.identityValue())
-                : CodeStatsSupport.maskName(request.identityValue()));
+                : CodeStatsSupport.maskName(request.identityValue());
+        entity.setAuthorName(StringUtils.abbreviate(displaySnapshot, 128));
         entity.setSource(CodeIdentityResolver.SELF);
         entity.setUpdatedBy(context.userId());
         if (entity.getId() == null) mapper.insert(entity); else mapper.updateById(entity);
         afterMappingChanged(info, entity);
-        return toMapping(entity, scope, memberMap(info));
+        return toMapping(entity, memberMap(info));
     }
 
     IdentityMapping update(CodeStatsModule.Context context, long identityId, UpdateIdentityRequest request) {
@@ -143,7 +146,7 @@ class CodeIdentityService {
         entity.setUpdatedBy(context.userId());
         mapper.updateById(entity);
         afterMappingChanged(info, entity);
-        return toMapping(entity, info.scope(), memberMap(info));
+        return toMapping(entity, memberMap(info));
     }
 
     void delete(CodeStatsModule.Context context, long identityId) {
@@ -200,22 +203,24 @@ class CodeIdentityService {
         if(trigger!=null) trigger.enqueueBackfill(info,java.time.YearMonth.now(CodeStatsSupport.CHINA_ZONE).toString(),entity.getUpdatedBy());
     }
 
-    private IdentityMapping toMapping(IdentityEntity entity, Scope scope,
+    private IdentityMapping toMapping(IdentityEntity entity,
                                       Map<Long, CodeStatsModule.MemberCredential> members) {
         CodeStatsModule.MemberCredential member = entity.getCodingUserId() == null
                 ? null : members.get(entity.getCodingUserId());
         User user = member == null ? null : new User(member.userId(), member.userName(), member.avatar());
-        String displayValue = "";
-        if (scope == Scope.SELF) {
-            String authorName = StringUtils.defaultString(entity.getAuthorName());
-            displayValue = CodeIdentityResolver.EMAIL.equals(entity.getIdentityType())
-                    ? (authorName.contains("@") ? authorName : "已绑定邮箱")
-                    : CodeStatsSupport.maskName(authorName);
-        }
-        return new IdentityMapping(entity.getId(), entity.getIdentityType(), displayValue,
+        return new IdentityMapping(entity.getId(), entity.getIdentityType(), fullIdentityValue(entity),
                 StringUtils.defaultString(entity.getAuthorName()), user,
                 StringUtils.defaultString(entity.getSource()), Boolean.TRUE.equals(entity.getIgnored()),
                 CodeStatsSupport.format(entity.getUpdateTime()));
+    }
+
+    private String fullIdentityValue(IdentityEntity entity) {
+        if (StringUtils.isNotEmpty(entity.getIdentityValue())) return entity.getIdentityValue();
+        // 部分历史记录的展示快照已是原值，只有与身份键一致时才可直接展示。
+        String snapshot = StringUtils.defaultString(entity.getAuthorName());
+        String key = CodeIdentityResolver.EMAIL.equals(entity.getIdentityType())
+                ? CodeStatsSupport.emailHash(snapshot) : CodeStatsSupport.nameKey(snapshot);
+        return Objects.equals(entity.getIdentityKey(), key) ? snapshot : "";
     }
 
     private Map<Long, CodeStatsModule.MemberCredential> memberMap(CodeStatsModule.ScopeInfo info) {

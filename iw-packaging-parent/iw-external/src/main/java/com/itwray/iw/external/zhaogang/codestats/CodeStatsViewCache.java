@@ -113,16 +113,19 @@ class CodeStatsViewCache {
         }
     }
 
-    Optional<CachedProfile> profile(String tokenFingerprint) {
-        return get("profile:" + tokenFingerprint, CachedProfile.class);
+    boolean identityProfileInitialized(String memberCredentialKey) {
+        try {
+            return Boolean.TRUE.equals(redis.hasKey(PREFIX + "identity-profile:" + memberCredentialKey));
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
-    void putProfile(String tokenFingerprint, CachedProfile profile) {
+    void markIdentityProfileInitialized(String memberCredentialKey) {
         try {
-            redis.opsForValue().set(PREFIX + "profile:" + tokenFingerprint,
-                    objectMapper.writeValueAsString(profile),
+            redis.opsForValue().set(PREFIX + "identity-profile:" + memberCredentialKey, "1",
                     Duration.ofHours(Math.max(1, properties.getCodeProfileCacheHours())));
-        } catch (Exception ignored) {
+        } catch (RuntimeException ignored) {
             // profile 缓存失败不影响扫描。
         }
     }
@@ -161,7 +164,4 @@ class CodeStatsViewCache {
         }
     }
 
-    record CachedProfile(long userId, String name, String avatar, String emailHash, long teamId,
-                         long cachedAtMillis) {
-    }
 }

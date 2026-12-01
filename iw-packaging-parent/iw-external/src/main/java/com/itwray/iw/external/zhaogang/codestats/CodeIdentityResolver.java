@@ -1,7 +1,10 @@
 package com.itwray.iw.external.zhaogang.codestats;
 
 import com.itwray.iw.external.mapper.ZhaogangCodeIdentityMapper;
+import com.itwray.iw.external.zhaogang.CodingOpenApiException;
+import com.itwray.iw.external.zhaogang.CodingOpenApiPort.CodingUserProfile;
 import com.itwray.iw.external.zhaogang.codestats.entity.CodeStatsEntities.IdentityEntity;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
@@ -56,23 +59,22 @@ class CodeIdentityResolver {
         return CodeStatsSupport.sha256(SELECTION_VERSION + "|" + values);
     }
 
-    void initializeDefaults(long codingTeamId, long userId, CodeStatsViewCache.CachedProfile profile) {
-        if (profile == null || profile.userId() != userId || profile.teamId() != codingTeamId) {
-            throw new com.itwray.iw.external.zhaogang.CodingOpenApiException("当前令牌无法取得本人 CODING 身份，请检查绑定");
+    void initializeDefaults(long codingTeamId, long userId, CodingUserProfile profile) {
+        if (profile == null || profile.id() != userId || profile.teamId() != codingTeamId) {
+            throw new CodingOpenApiException("当前令牌无法取得本人 CODING 身份，请检查绑定");
         }
-        if (profile.name() == null || profile.name().isBlank() || profile.emailHash() == null
-                || profile.emailHash().isBlank()) {
-            throw new com.itwray.iw.external.zhaogang.CodingOpenApiException("CODING 未返回完整的作者名和邮箱，请检查账户资料");
+        if (StringUtils.isBlank(profile.name()) || StringUtils.isBlank(profile.email())) {
+            throw new CodingOpenApiException("CODING 未返回完整的作者名和邮箱，请检查账户资料");
         }
-        // 唯一键 + INSERT IGNORE 保证并发初始化不覆盖用户绑定或已删除身份的墓碑。
-        mapper.insertDefault(codingTeamId, userId, EMAIL, profile.emailHash(), "已绑定邮箱");
+        mapper.saveDefault(codingTeamId, userId, EMAIL, CodeStatsSupport.emailHash(profile.email()),
+                "已绑定邮箱", profile.email());
         initializeDirectoryName(codingTeamId, userId, profile.name());
     }
 
     void initializeDirectoryName(long codingTeamId, long userId, String name) {
         String nameKey = CodeStatsSupport.nameKey(name);
         if (!nameKey.isBlank()) {
-            mapper.insertDefault(codingTeamId, userId, NAME, nameKey, CodeStatsSupport.maskName(name));
+            mapper.saveDefault(codingTeamId, userId, NAME, nameKey, CodeStatsSupport.maskName(name), name);
         }
     }
 

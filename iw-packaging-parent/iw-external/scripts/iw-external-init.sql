@@ -534,6 +534,7 @@ create table external_zhaogang_code_identity
     coding_user_id bigint unsigned null comment '归属成员CODING用户ID；忽略时为空',
     ignored        tinyint(1) default 0 not null comment '是否忽略该身份',
     author_name    varchar(128)    not null default '' comment '作者名展示快照',
+    identity_value text            null comment '用于团队身份映射展示的原始作者名或邮箱',
     source         varchar(16)     not null comment 'DEFAULT/AUTO/MANUAL/SELF/DELETED',
     updated_by     bigint unsigned not null comment '最后操作人CODING用户ID',
     create_time    datetime default current_timestamp not null,
