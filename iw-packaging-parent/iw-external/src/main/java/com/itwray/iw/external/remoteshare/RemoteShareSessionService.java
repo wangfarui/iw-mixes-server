@@ -8,6 +8,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Map;
@@ -20,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class RemoteShareSessionService {
 
+    public static final Duration SESSION_TTL = Duration.ofHours(1);
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
@@ -28,7 +30,7 @@ public class RemoteShareSessionService {
     private final long ttlSeconds;
 
     public RemoteShareSessionService() {
-        this(Clock.systemUTC(), 30 * 60L);
+        this(Clock.systemUTC(), SESSION_TTL.toSeconds());
     }
 
     RemoteShareSessionService(Clock clock, long ttlSeconds) {
@@ -77,6 +79,13 @@ public class RemoteShareSessionService {
     public synchronized SessionState state(String roomId, String capability) {
         Session session = activeSession(roomId);
         DeviceSlot slot = slotFor(session, capability);
+        return new SessionState(slot, session.secondCapabilityHash != null, session.expiresAt);
+    }
+
+    public synchronized SessionState recordTransfer(String roomId, String capability) {
+        Session session = activeSession(roomId);
+        DeviceSlot slot = slotFor(session, capability);
+        renew(session);
         return new SessionState(slot, session.secondCapabilityHash != null, session.expiresAt);
     }
 
@@ -150,7 +159,12 @@ public class RemoteShareSessionService {
         if (session.secondCapabilityHash != null) throw new SessionFullException();
         String capability = newCapability();
         session.secondCapabilityHash = hash(capability);
+        renew(session);
         return new JoinedDevice(DeviceSlot.B, capability, session.expiresAt, session.joinCode);
+    }
+
+    private void renew(Session session) {
+        session.expiresAt = clock.instant().plusSeconds(ttlSeconds);
     }
 
     private String newJoinCode() {
@@ -192,7 +206,7 @@ public class RemoteShareSessionService {
         private final String accessTokenHash;
         private final String firstCapabilityHash;
         private String secondCapabilityHash;
-        private final Instant expiresAt;
+        private Instant expiresAt;
         private final String joinCode;
         private final String sessionSecret;
 

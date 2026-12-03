@@ -58,8 +58,9 @@ public class RemoteShareWebSocketHandler extends TextWebSocketHandler {
             session.close(CloseStatus.POLICY_VIOLATION.withReason("Unauthorized"));
             return;
         }
+        String signalType = allowedSignalType(message.getPayload());
         try {
-            if (sessionService.state(room, capability).slot() != slot || !isAllowedSignal(message.getPayload())) {
+            if (sessionService.state(room, capability).slot() != slot || signalType == null) {
                 session.close(CloseStatus.POLICY_VIOLATION.withReason("Invalid remote-share message"));
                 return;
             }
@@ -72,21 +73,29 @@ public class RemoteShareWebSocketHandler extends TextWebSocketHandler {
         WebSocketSession peer = peers.getOrDefault(room, Map.of()).get(receiver);
         if (peer != null && peer.isOpen()) {
             peer.sendMessage(message);
+            if ("relay-text".equals(signalType)) {
+                try {
+                    sessionService.recordTransfer(room, capability);
+                } catch (RemoteShareSessionService.SessionExpiredException | RemoteShareSessionService.SessionNotFoundException
+                         | RemoteShareSessionService.ForbiddenException exception) {
+                    session.close(CloseStatus.POLICY_VIOLATION.withReason("Session expired"));
+                }
+            }
         }
     }
 
-    private boolean isAllowedSignal(String payload) {
+    private String allowedSignalType(String payload) {
         try {
             JsonNode message = objectMapper.readTree(payload);
             String type = message.path("type").asText();
             if ("relay-text".equals(type)) {
                 JsonNode ciphertext = message.get("ciphertext");
-                return ciphertext != null && ciphertext.isTextual()
-                        && ciphertext.asText().getBytes(StandardCharsets.UTF_8).length <= MAX_RELAY_CIPHERTEXT_BYTES;
+                return ciphertext != null && ciphertext.isTextual() && !ciphertext.asText().isBlank()
+                        && ciphertext.asText().getBytes(StandardCharsets.UTF_8).length <= MAX_RELAY_CIPHERTEXT_BYTES ? type : null;
             }
-            return "offer".equals(type) || "answer".equals(type) || "candidate".equals(type);
+            return "offer".equals(type) || "answer".equals(type) || "candidate".equals(type) ? type : null;
         } catch (Exception exception) {
-            return false;
+            return null;
         }
     }
 

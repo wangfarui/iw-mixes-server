@@ -8,9 +8,9 @@ import jakarta.annotation.PostConstruct;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
@@ -74,14 +74,18 @@ public class RemoteShareBinaryStore {
         if (reservedBytes.get() + totalBytes > totalLimit) throw new TotalLimitExceededException();
         try {
             Files.createDirectories(root.resolve(itemId));
-            long usable = Files.getFileStore(root).getUsableSpace();
-            long total = Files.getFileStore(root).getTotalSpace();
-            if (usable < Math.max(2L * 1024 * 1024 * 1024, total * 15 / 100)) throw new DiskLowException();
+            checkFreeSpace();
         } catch (IOException exception) {
             throw new StorageUnavailableException(exception);
         }
         reservedBytes.addAndGet(totalBytes);
         items.put(itemId, new Item(roomId, state.slot(), itemId, totalBytes, chunks, encryptedManifest, state.expiresAt(), root.resolve(itemId)));
+    }
+
+    void checkFreeSpace() throws IOException {
+        FileStore fileStore = Files.getFileStore(root);
+        long minimum = Math.max(2L * 1024 * 1024 * 1024, fileStore.getTotalSpace() * 15 / 100);
+        if (fileStore.getUsableSpace() < minimum) throw new DiskLowException();
     }
 
     public synchronized void appendChunk(String roomId, String capability, String itemId, int index, InputStream input, long declaredLength) {
@@ -104,15 +108,16 @@ public class RemoteShareBinaryStore {
 
     public synchronized void complete(String roomId, String capability, String itemId) {
         Item item = senderItem(roomId, capability, itemId);
+        if (item.completed) return;
         if (item.receivedChunks.size() != item.chunks || item.receivedBytes != item.totalBytes) throw new NotReadyException();
+        item.expiresAt = sessions.recordTransfer(roomId, capability).expiresAt();
         item.completed = true;
     }
 
     public synchronized List<PendingBinary> pendingFor(String roomId, String capability) {
         RemoteShareSessionService.SessionState state = sessions.state(roomId, capability);
         List<PendingBinary> result = items.values().stream()
-                .filter(item -> item.roomId.equals(roomId) && item.completed && item.expiresAt.isAfter(Instant.now()))
-                .filter(item -> item.sender != state.slot())
+                .filter(item -> canReceive(item, roomId, state.slot()))
                 .map(item -> new PendingBinary(item.itemId, item.totalBytes, item.chunks, item.encryptedManifest))
                 .toList();
         return result;
@@ -121,15 +126,21 @@ public class RemoteShareBinaryStore {
     public synchronized Path receiverChunk(String roomId, String capability, String itemId, int index) {
         RemoteShareSessionService.SessionState state = sessions.state(roomId, capability);
         Item item = items.get(itemId);
-        if (item == null || !item.roomId.equals(roomId) || !item.completed || item.sender == state.slot() || index < 0 || index >= item.chunks) throw new NotReadyException();
+        if (!canReceive(item, roomId, state.slot()) || index < 0 || index >= item.chunks) throw new NotReadyException();
         return item.directory.resolve(String.format("%04d.part", index));
     }
 
     public synchronized void receipt(String roomId, String capability, String itemId) {
         RemoteShareSessionService.SessionState state = sessions.state(roomId, capability);
         Item item = items.get(itemId);
-        if (item == null || !item.roomId.equals(roomId) || item.sender == state.slot()) throw new NotReadyException();
+        if (!canReceive(item, roomId, state.slot())) throw new NotReadyException();
+        sessions.recordTransfer(roomId, capability);
         remove(item);
+    }
+
+    private boolean canReceive(Item item, String roomId, RemoteShareSessionService.DeviceSlot receiver) {
+        return item != null && item.roomId.equals(roomId) && item.completed && item.sender != receiver
+                && item.expiresAt.isAfter(Instant.now());
     }
 
     public synchronized void clearRoom(String roomId) {
@@ -163,7 +174,7 @@ public class RemoteShareBinaryStore {
     public record PendingBinary(String itemId, long totalBytes, int chunks, String encryptedManifest) { }
     private static final class Item {
         private final String roomId; private final RemoteShareSessionService.DeviceSlot sender; private final String itemId;
-        private final long totalBytes; private final int chunks; private final String encryptedManifest; private final Instant expiresAt; private final Path directory; private final Instant createdAt = Instant.now();
+        private final long totalBytes; private final int chunks; private final String encryptedManifest; private Instant expiresAt; private final Path directory; private final Instant createdAt = Instant.now();
         private final java.util.Set<Integer> receivedChunks = new java.util.HashSet<>(); private long receivedBytes; private boolean completed;
         private Item(String roomId, RemoteShareSessionService.DeviceSlot sender, String itemId, long totalBytes, int chunks, String encryptedManifest, Instant expiresAt, Path directory) {
             this.roomId = roomId; this.sender = sender; this.itemId = itemId; this.totalBytes = totalBytes; this.chunks = chunks; this.encryptedManifest = encryptedManifest; this.expiresAt = expiresAt; this.directory = directory;

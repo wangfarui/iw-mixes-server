@@ -72,6 +72,17 @@ public class RemoteShareController {
         return respond(() -> sessions.state(roomId, capability));
     }
 
+    @PostMapping("/sessions/{roomId}/direct-transfers/receipt")
+    public ResponseEntity<GeneralResponse<RemoteShareSessionService.SessionState>> receiptDirectTransfer(
+            @PathVariable String roomId, @RequestBody @Valid CapabilityRequest request) {
+        return respond(() -> {
+            if (!sessions.state(roomId, request.capability()).paired()) {
+                throw new RemoteShareSessionService.ForbiddenException();
+            }
+            return sessions.recordTransfer(roomId, request.capability());
+        });
+    }
+
     @PostMapping("/sessions/{roomId}/reset-second-slot")
     public ResponseEntity<GeneralResponse<Void>> resetSecondSlot(@PathVariable String roomId,
                                                                    @RequestBody @Valid CapabilityRequest request) {
@@ -93,7 +104,8 @@ public class RemoteShareController {
                                                            @RequestBody @Valid EncryptedTextRequest request) {
         return respondVoid(() -> {
             RemoteShareSessionService.SessionState state = sessions.state(roomId, request.capability());
-            texts.enqueue(roomId, state.slot(), request.ciphertext(), state.expiresAt());
+            texts.enqueue(roomId, state.slot(), request.ciphertext(), Instant.now(clock).plus(RemoteShareSessionService.SESSION_TTL));
+            sessions.recordTransfer(roomId, request.capability());
         });
     }
 
@@ -102,7 +114,9 @@ public class RemoteShareController {
                                                                                                  @RequestHeader("X-Remote-Share-Capability") @NotBlank @Size(max = 128) String capability) {
         return respond(() -> {
             RemoteShareSessionService.SessionState state = sessions.state(roomId, capability);
-            return texts.claimFor(roomId, state.slot(), Instant.now(clock));
+            List<RemoteShareTextStore.PendingText> claimed = texts.claimFor(roomId, state.slot(), Instant.now(clock));
+            if (!claimed.isEmpty()) sessions.recordTransfer(roomId, capability);
+            return claimed;
         });
     }
 

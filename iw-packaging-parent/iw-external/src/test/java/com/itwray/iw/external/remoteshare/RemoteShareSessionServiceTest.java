@@ -3,6 +3,7 @@ package com.itwray.iw.external.remoteshare;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 
@@ -14,17 +15,22 @@ class RemoteShareSessionServiceTest {
 
     @Test
     void pairsExactlyTwoDevicesAndRejectsTheThird() {
-        RemoteShareSessionService service = new RemoteShareSessionService(
-                Clock.fixed(Instant.parse("2026-07-28T00:00:00Z"), ZoneOffset.UTC), 30 * 60);
+        MutableClock clock = new MutableClock(Instant.parse("2026-07-28T00:00:00Z"));
+        RemoteShareSessionService service = new RemoteShareSessionService(clock, 3600);
 
         RemoteShareSessionService.JoinedDevice creator = service.create("room-1", "access-token");
+        assertEquals(clock.instant().plus(Duration.ofHours(1)), creator.expiresAt());
+        clock.advanceSeconds(3000);
         RemoteShareSessionService.JoinedDevice receiver = service.join("room-1", "access-token");
 
         assertEquals(RemoteShareSessionService.DeviceSlot.A, creator.slot());
         assertEquals(RemoteShareSessionService.DeviceSlot.B, receiver.slot());
         assertNotEquals(creator.capability(), receiver.capability());
+        assertEquals(clock.instant().plus(Duration.ofHours(1)), receiver.expiresAt());
+        clock.advanceSeconds(300);
         assertThrows(RemoteShareSessionService.SessionFullException.class,
                 () -> service.join("room-1", "access-token"));
+        assertEquals(receiver.expiresAt(), service.state("room-1", creator.capability()).expiresAt());
     }
 
     @Test
@@ -56,16 +62,41 @@ class RemoteShareSessionServiceTest {
 
     @Test
     void joinsByFourDigitCodeAndReturnsTheTemporarySessionSecret() {
-        RemoteShareSessionService service = new RemoteShareSessionService(Clock.systemUTC(), 30 * 60);
+        MutableClock clock = new MutableClock(Instant.parse("2026-07-28T00:00:00Z"));
+        RemoteShareSessionService service = new RemoteShareSessionService(clock, 3600);
         RemoteShareSessionService.JoinedDevice creator = service.create("room-4", "access-token", "browser-session-secret");
 
+        clock.advanceSeconds(3000);
         RemoteShareSessionService.CodeJoinedDevice receiver = service.joinByCode(creator.joinCode());
 
         assertEquals(RemoteShareSessionService.DeviceSlot.B, receiver.slot());
         assertEquals("browser-session-secret", receiver.sessionSecret());
         assertNotEquals(creator.capability(), receiver.capability());
+        assertEquals(clock.instant().plus(Duration.ofHours(1)), receiver.expiresAt());
         assertThrows(RemoteShareSessionService.SessionFullException.class,
                 () -> service.joinByCode(creator.joinCode()));
+    }
+
+    @Test
+    void renewsOnTransferButPollingAndInvalidTransfersDoNotKeepTheSessionAlive() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-07-28T00:00:00Z"));
+        RemoteShareSessionService service = new RemoteShareSessionService(clock, 3600);
+        RemoteShareSessionService.JoinedDevice creator = service.create("room-5", "access-token");
+        RemoteShareSessionService.JoinedDevice receiver = service.join("room-5", "access-token");
+
+        clock.advanceSeconds(3599);
+        assertEquals(receiver.expiresAt(), service.state("room-5", creator.capability()).expiresAt());
+        RemoteShareSessionService.SessionState renewed = service.recordTransfer("room-5", receiver.capability());
+        assertEquals(clock.instant().plus(Duration.ofHours(1)), renewed.expiresAt());
+
+        clock.advanceSeconds(3599);
+        assertThrows(RemoteShareSessionService.ForbiddenException.class,
+                () -> service.recordTransfer("room-5", "invalid-capability"));
+        assertEquals(renewed.expiresAt(), service.state("room-5", creator.capability()).expiresAt());
+
+        clock.advanceSeconds(1);
+        assertThrows(RemoteShareSessionService.SessionExpiredException.class,
+                () -> service.recordTransfer("room-5", receiver.capability()));
     }
 
     private static final class MutableClock extends Clock {
